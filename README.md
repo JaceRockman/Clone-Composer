@@ -1,132 +1,230 @@
-# Clone Hero Chart Generator LLM
+# Clone Composer
 
-An AI-powered system that generates Clone Hero charts from audio files using machine learning and music analysis.
+An AI-powered system for generating Clone Hero charts from audio files using deep learning.
 
 ## Overview
 
-This project creates a tailored Large Language Model (LLM) that can analyze songs and generate playable Clone Hero charts. The system combines:
-
-- **Audio Analysis**: Extracting musical features like tempo, beat detection, and note patterns
-- **Music Theory**: Understanding chord progressions, scales, and musical structure
-- **Chart Generation**: Converting musical analysis into Clone Hero's `.chart` format
-- **Machine Learning**: Training on existing Clone Hero charts to learn charting patterns
+Clone Composer uses a transformer-based neural network to analyze audio features and generate Clone Hero charts automatically. The system processes audio files through source separation, feature extraction, and chart generation to create playable guitar charts.
 
 ## Features
 
-- 🎵 **Audio Input**: Accepts various audio formats (MP3, WAV, OGG, etc.)
-- 🎸 **Multi-Difficulty**: Generates charts for multiple difficulty levels
-- 🎯 **Beat Detection**: Advanced beat and tempo analysis
-- 🎼 **Music Theory**: Chord and scale recognition
-- 📊 **Chart Validation**: Ensures generated charts are playable
-- 🎮 **Clone Hero Compatible**: Outputs standard `.chart` and `.ini` files
-
-## Project Structure
-
-```
-Clone-Composer/
-├── src/
-│   ├── audio_analysis/     # Audio processing and feature extraction
-│   ├── chart_generator/    # Chart format generation
-│   ├── ml_model/          # Machine learning components
-│   ├── music_theory/      # Music theory analysis
-│   └── utils/             # Utility functions
-├── data/
-│   ├── training_charts/   # Training data from Clone Hero charts
-│   ├── audio_samples/     # Sample audio files for testing
-│   └── models/           # Trained model files
-├── notebooks/            # Jupyter notebooks for experimentation
-├── tests/               # Unit tests
-└── examples/            # Example usage and outputs
-```
+- **Audio Source Separation**: Uses Demucs to isolate guitar tracks from full songs
+- **Advanced Feature Extraction**: Extracts comprehensive audio features using librosa
+- **Deep Learning Model**: Transformer-based architecture for audio-to-chart mapping
+- **Multiple Difficulties**: Generate charts for Easy, Medium, Hard, and Expert difficulties
+- **Batch Processing**: Process multiple songs at once
+- **Customizable**: Configurable model parameters and training settings
 
 ## Installation
 
+1. Clone the repository:
 ```bash
-# Clone the repository
 git clone <repository-url>
 cd Clone-Composer
-
-# Install dependencies
-pip install -r requirements.txt
-
-# Install additional audio processing libraries
-pip install librosa essentia-tensorflow
 ```
 
-## Usage
-
-### Basic Usage
-
-```python
-from clone_composer import ChartGenerator
-
-# Initialize the chart generator
-generator = ChartGenerator()
-
-# Generate a chart from an audio file
-chart_data = generator.generate_chart("path/to/song.mp3")
-
-# Save the chart
-generator.save_chart(chart_data, "output_directory")
-```
-
-### Advanced Usage
-
-```python
-# Customize generation parameters
-chart_data = generator.generate_chart(
-    "path/to/song.mp3",
-    difficulty="expert",
-    genre="rock",
-    custom_tempo=120,
-    chart_style="technical"
-)
-```
-
-## Training Data
-
-The system is trained on Clone Hero charts from your local collection at:
-`C:\Users\JaceM\AppData\Roaming\Clone Hero Songs`
-
-## Chart Format
-
-Clone Hero charts use a specific format with sections:
-
-- `[Song]`: Song metadata and settings
-- `[SyncTrack]`: Tempo and time signature changes
-- `[Events]`: Section markers and events
-- `[ExpertSingle]`, `[HardSingle]`, etc.: Note tracks for different difficulties
-
-### Note Format
-```
-tick = N fret sustain
-```
-- `tick`: Timing in MIDI ticks
-- `fret`: Fret position (0-6, where 0=open, 1-5=frets, 6=star power)
-- `sustain`: Note duration in ticks
-
-## Development
-
-### Setting up the development environment
-
+2. Install dependencies:
 ```bash
-# Create virtual environment
-python -m venv venv
-source venv/bin/activate  # On Windows: venv\Scripts\activate
-
-# Install development dependencies
-pip install -r requirements-dev.txt
-
-# Run tests
-pytest tests/
+pip install -r requirements.txt
 ```
 
-### Contributing
+3. (Optional) Install CUDA support for GPU acceleration:
+```bash
+# Follow PyTorch installation guide for your system
+# https://pytorch.org/get-started/locally/
+```
+
+## Quick Start
+
+### 1. Prepare Training Data
+
+Organize your training data in the following structure:
+```
+data/
+├── quick_training_data/
+│   ├── Song1/
+│   │   ├── song1.mp3
+│   │   └── notes.chart
+│   ├── Song2/
+│   │   ├── song2.mp3
+│   │   └── notes.chart
+│   └── ...
+```
+
+Process the training data:
+```bash
+python prepare_training_data.py data/quick_training_data
+```
+
+This will:
+- Extract guitar stems using Demucs
+- Extract audio features from guitar stems
+- Parse chart files and extract chart features
+
+### 2. Train the Model
+
+Train the model on your prepared data:
+```bash
+python train_model.py data/quick_training_data
+```
+
+Training options:
+```bash
+# Custom training parameters
+python train_model.py data/quick_training_data --epochs 100 --batch-size 32 --learning-rate 1e-4
+
+# Resume from checkpoint
+python train_model.py data/quick_training_data --resume checkpoints/best_model.pt
+
+# Use configuration file
+python train_model.py data/quick_training_data --config config.json
+```
+
+### 3. Generate Charts
+
+Generate charts from new audio files:
+```bash
+python generate_chart.py song.mp3 checkpoints/best_model.pt
+```
+
+Advanced generation options:
+```bash
+# Specify output and difficulty
+python generate_chart.py song.mp3 model.pt --output song.chart --difficulty hard
+
+# Add metadata
+python generate_chart.py song.mp3 model.pt --song-name "My Song" --artist "Artist" --bpm 140
+
+# Skip source separation (use original audio)
+python generate_chart.py song.mp3 model.pt --no-demucs
+
+# Batch processing
+python generate_chart.py audio_folder/ model.pt --batch --output-dir generated_charts/
+```
+
+## Architecture
+
+### Audio Processing Pipeline
+1. **Source Separation**: Demucs isolates guitar tracks from full mix
+2. **Feature Extraction**: Librosa extracts spectral, rhythmic, and harmonic features
+3. **Preprocessing**: Features are aligned and normalized for model input
+
+### Model Architecture
+- **Encoder**: Transformer encoder processes audio features
+- **Decoder**: Transformer decoder generates chart features
+- **Output Heads**: Specialized heads for different chart elements (frets, density, etc.)
+
+### Chart Generation
+- **Feature Mapping**: Model outputs are converted to chart features
+- **Note Placement**: Algorithm places notes based on predicted features
+- **Format Conversion**: Generated charts are saved in Clone Hero .chart format
+
+## Training Data Format
+
+### Audio Files
+- Supported formats: MP3, WAV, FLAC, M4A, OGG
+- Recommended: High-quality audio (44.1kHz, 16-bit minimum)
+
+### Chart Files
+- Standard Clone Hero .chart format
+- Must contain note data for at least one difficulty
+- Timing information (BPM, time signatures) is extracted automatically
+
+## Configuration
+
+### Model Configuration
+```json
+{
+  "audio_input_dim": 512,
+  "chart_output_dim": 11,
+  "hidden_dim": 256,
+  "num_encoder_layers": 4,
+  "num_decoder_layers": 4,
+  "num_heads": 8,
+  "dropout": 0.1
+}
+```
+
+### Training Configuration
+```json
+{
+  "num_epochs": 50,
+  "batch_size": 16,
+  "learning_rate": 1e-4,
+  "weight_decay": 1e-5,
+  "sequence_length": 100,
+  "test_size": 0.2,
+  "validate_every": 1,
+  "save_every": 5,
+  "early_stopping_patience": 10
+}
+```
+
+## Performance Tips
+
+### Training
+- Use GPU acceleration for faster training
+- Increase batch size if you have sufficient memory
+- Monitor validation loss to avoid overfitting
+- Use early stopping to prevent overtraining
+
+### Generation
+- Enable Demucs for better guitar isolation (slower but more accurate)
+- Disable Demucs for faster generation if audio is already guitar-focused
+- Use batch processing for multiple files
+
+## Troubleshooting
+
+### Common Issues
+
+**CUDA out of memory**
+- Reduce batch size
+- Use CPU instead of GPU
+- Reduce sequence length
+
+**No training data found**
+- Check directory structure
+- Ensure MP3 and .chart files are in the same subdirectories
+- Run data preparation script
+
+**Poor chart quality**
+- Increase training data
+- Adjust model parameters
+- Fine-tune generation thresholds
+
+### Debug Mode
+Enable verbose output for debugging:
+```bash
+python generate_chart.py song.mp3 model.pt --verbose
+```
+
+## Advanced Usage
+
+### Custom Model Architecture
+Modify model parameters in the training script or configuration file:
+- `hidden_dim`: Model capacity
+- `num_encoder_layers`/`num_decoder_layers`: Model depth
+- `num_heads`: Attention heads
+- `dropout`: Regularization
+
+### Feature Engineering
+Customize audio features in `src/audio_processing/feature_extractor.py`:
+- Add new spectral features
+- Modify time resolution
+- Include additional rhythm features
+
+### Chart Post-processing
+Modify chart generation logic in `src/inference/chart_generator.py`:
+- Adjust note placement thresholds
+- Customize difficulty scaling
+- Add pattern recognition
+
+## Contributing
 
 1. Fork the repository
 2. Create a feature branch
 3. Make your changes
-4. Add tests for new functionality
+4. Add tests if applicable
 5. Submit a pull request
 
 ## License
@@ -135,6 +233,20 @@ This project is licensed under the MIT License - see the LICENSE file for detail
 
 ## Acknowledgments
 
-- Clone Hero community for chart format documentation
-- Librosa for audio analysis capabilities
-- The music theory and machine learning communities
+- **Demucs**: Music source separation
+- **Librosa**: Audio feature extraction
+- **PyTorch**: Deep learning framework
+- **Clone Hero**: Inspiration and chart format
+
+## Citation
+
+If you use Clone Composer in your research, please cite:
+
+```bibtex
+@software{clone_composer,
+  title={Clone Composer: AI-Powered Clone Hero Chart Generation},
+  author={Your Name},
+  year={2024},
+  url={https://github.com/your-username/clone-composer}
+}
+```
