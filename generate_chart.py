@@ -8,7 +8,7 @@ import json
 import sys
 from pathlib import Path
 
-from src.inference.chart_generator import generate_chart_from_audio, ChartGenerator
+from src.inference.note_sequence_chart_generator import generate_chart_from_audio, NoteSequenceChartGenerator
 
 
 def main():
@@ -106,6 +106,12 @@ Examples:
         help="Enable verbose output"
     )
     
+    parser.add_argument(
+        "--save-intermediates",
+        action="store_true",
+        help="Save guitar stem and audio features alongside the original audio file"
+    )
+    
     args = parser.parse_args()
     
     # Check input path
@@ -161,7 +167,7 @@ Examples:
             output_dir.mkdir(parents=True, exist_ok=True)
             
             # Create generator
-            generator = ChartGenerator(
+            generator = NoteSequenceChartGenerator(
                 model_path=model_path,
                 use_demucs=not args.no_demucs
             )
@@ -201,7 +207,8 @@ Examples:
                 output_path=args.output,
                 difficulty=args.difficulty,
                 use_demucs=not args.no_demucs,
-                song_metadata=song_metadata if song_metadata else None
+                song_metadata=song_metadata if song_metadata else None,
+                save_intermediates=args.save_intermediates
             )
             
             print(f"\n✓ Chart generated successfully: {chart_path}")

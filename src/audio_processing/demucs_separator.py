@@ -57,9 +57,27 @@ class DemucsGuitarSeparator:
         # Load model if not already loaded
         self.load_model()
         
-        # Load audio
+        # Load audio with fallback for problematic OPUS files
         print(f"Loading audio: {audio_path}")
-        waveform, sample_rate = torchaudio.load(str(audio_path))
+        try:
+            waveform, sample_rate = torchaudio.load(str(audio_path))
+        except Exception as e:
+            if "malformed" in str(e) and str(audio_path).endswith('.opus'):
+                print(f"Trying alternative loader for OPUS file...")
+                # Use librosa as fallback for problematic OPUS files
+                import librosa
+                audio_data, sr = librosa.load(str(audio_path), sr=None, mono=False)
+                
+                # Convert to torch tensor format
+                import torch
+                if audio_data.ndim == 1:
+                    waveform = torch.FloatTensor(audio_data).unsqueeze(0)
+                else:
+                    waveform = torch.FloatTensor(audio_data)
+                sample_rate = sr
+                print(f"Successfully loaded with librosa: {sample_rate}Hz")
+            else:
+                raise e
         
         # Convert to the expected format (stereo, float32)
         if waveform.shape[0] == 1:  # mono to stereo
@@ -141,13 +159,19 @@ def separate_training_data(data_dir: Union[str, Path]) -> None:
     separator = DemucsGuitarSeparator()
     
     # Find all MP3 files in subdirectories
-    mp3_files = list(data_dir.rglob("*.mp3"))
+    # Find all audio files (mp3, opus, wav, etc.)
+    audio_extensions = ['*.mp3', '*.opus', '*.wav', '*.flac', '*.m4a', '*.ogg']
+    audio_files = []
+    for ext in audio_extensions:
+        audio_files.extend(data_dir.rglob(ext))
+    
+    mp3_files = audio_files  # Keep variable name for compatibility
     
     if not mp3_files:
-        print(f"No MP3 files found in {data_dir}")
+        print(f"No audio files found in {data_dir}")
         return
     
-    print(f"Found {len(mp3_files)} MP3 files to process")
+    print(f"Found {len(mp3_files)} audio files to process")
     
     for mp3_file in mp3_files:
         print(f"\nProcessing: {mp3_file}")
