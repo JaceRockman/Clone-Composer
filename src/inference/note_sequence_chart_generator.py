@@ -356,7 +356,7 @@ class NoteSequenceChartGenerator:
         # Write chart file
         output_path.parent.mkdir(parents=True, exist_ok=True)
         with open(output_path, 'w', encoding='utf-8') as f:
-            f.write('\\n'.join(chart_content))
+            f.write('\n'.join(chart_content))
         
         print(f"Chart saved: {output_path}")
     
