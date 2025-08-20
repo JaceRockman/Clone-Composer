@@ -97,10 +97,10 @@ class ChartEvent:
             return None
         
         color_map = {
-            0: "Blue",
-            1: "Green", 
-            2: "Red",
-            3: "Yellow",
+            0: "Green",
+            1: "Red", 
+            2: "Yellow",
+            3: "Blue",
             4: "Orange",
             7: "Open"
         }
