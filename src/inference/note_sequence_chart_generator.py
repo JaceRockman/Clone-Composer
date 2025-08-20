@@ -121,12 +121,9 @@ class NoteSequenceChartGenerator:
                 guitar_stem_path = expected_stem_path
             else:
                 print("Separating guitar track...")
-                if save_intermediates:
-                    output_dir = audio_path_obj.parent
-                    guitar_stem_path = self.separator.separate_audio(audio_path, output_dir)
-                else:
-                    with tempfile.TemporaryDirectory() as temp_dir:
-                        guitar_stem_path = self.separator.separate_audio(audio_path, temp_dir)
+                # Always save to the same directory as the original audio for consistency
+                output_dir = audio_path_obj.parent
+                guitar_stem_path = self.separator.separate_audio(audio_path, output_dir)
         else:
             guitar_stem_path = audio_path
         
@@ -142,7 +139,7 @@ class NoteSequenceChartGenerator:
                 audio_features = pickle.load(f)
         else:
             print("Extracting audio features...")
-            audio_features = self.feature_extractor.extract_features(guitar_stem_path)
+            audio_features = self.feature_extractor.extract_all_features(guitar_stem_path)
             
             if save_intermediates:
                 import pickle
@@ -195,90 +192,19 @@ class NoteSequenceChartGenerator:
     def _prepare_audio_features_for_model(self, 
                                         audio_features: Dict[str, np.ndarray],
                                         sequence_length: int) -> torch.Tensor:
-        """Prepare audio features for model input."""
+        """Prepare audio features for model input using optimized chart-relevant features."""
         
-        # Get duration and frame count
-        duration = audio_features.get('duration', 60.0)
-        n_frames = audio_features.get('n_frames', len(audio_features.get('spectral_centroid', [])))
+        # Use the new optimized feature matrix generation
+        from src.audio_processing.feature_extractor import AudioFeatureExtractor
+        extractor = AudioFeatureExtractor()
         
-        if n_frames == 0:
-            # Create zero features if no audio
-            return torch.zeros(1, sequence_length, 512, device=self.device)
-        
-        # Create time grids
-        original_times = np.linspace(0, duration, n_frames)
-        target_times = np.linspace(0, duration, sequence_length)
-        
-        feature_arrays = []
-        
-        # Process 1D features
-        for key in ['spectral_centroid', 'spectral_rolloff', 'spectral_bandwidth', 'zero_crossing_rate']:
-            if key in audio_features:
-                feat = audio_features[key]
-                if feat.ndim == 1 and len(feat) > 0:
-                    min_len = min(len(original_times), len(feat))
-                    if min_len > 0:
-                        times_to_use = original_times[:min_len]
-                        feat_to_use = feat[:min_len]
-                        interp_feat = np.interp(target_times, times_to_use, feat_to_use)
-                        feature_arrays.append(interp_feat.reshape(-1, 1))
-        
-        # Process MFCC features (2D)
-        if 'mfcc' in audio_features:
-            mfcc = audio_features['mfcc']
-            if mfcc.ndim == 2:
-                min_len = min(len(original_times), mfcc.shape[1])
-                if min_len > 0:
-                    times_to_use = original_times[:min_len]
-                    interp_mfcc = []
-                    for i in range(mfcc.shape[0]):
-                        mfcc_coeff = mfcc[i][:min_len]
-                        interp_coeff = np.interp(target_times, times_to_use, mfcc_coeff)
-                        interp_mfcc.append(interp_coeff)
-                    feature_arrays.append(np.array(interp_mfcc).T)
-        
-        # Process Chroma features (2D)
-        if 'chroma' in audio_features:
-            chroma = audio_features['chroma']
-            if chroma.ndim == 2:
-                min_len = min(len(original_times), chroma.shape[1])
-                if min_len > 0:
-                    times_to_use = original_times[:min_len]
-                    interp_chroma = []
-                    for i in range(chroma.shape[0]):
-                        chroma_coeff = chroma[i][:min_len]
-                        interp_coeff = np.interp(target_times, times_to_use, chroma_coeff)
-                        interp_chroma.append(interp_coeff)
-                    feature_arrays.append(np.array(interp_chroma).T)
-        
-        # Process onset strength (1D)
-        if 'onset_strength' in audio_features:
-            onset = audio_features['onset_strength']
-            if onset.ndim == 1:
-                min_len = min(len(original_times), len(onset))
-                if min_len > 0:
-                    times_to_use = original_times[:min_len]
-                    onset_to_use = onset[:min_len]
-                    interp_onset = np.interp(target_times, times_to_use, onset_to_use)
-                    feature_arrays.append(interp_onset.reshape(-1, 1))
-        
-        # Combine all features
-        if feature_arrays:
-            combined_features = np.concatenate(feature_arrays, axis=1)
-            
-            # Pad or truncate to target dimension (512)
-            target_dim = 512
-            current_dim = combined_features.shape[1]
-            if current_dim < target_dim:
-                padding = np.zeros((combined_features.shape[0], target_dim - current_dim))
-                combined_features = np.concatenate([combined_features, padding], axis=1)
-            elif current_dim > target_dim:
-                combined_features = combined_features[:, :target_dim]
-        else:
-            combined_features = np.zeros((sequence_length, 512))
+        # Generate the optimized feature matrix
+        feature_matrix = extractor.get_feature_matrix_for_model(
+            audio_features, sequence_length=sequence_length
+        )
         
         # Convert to tensor and add batch dimension
-        model_input = torch.FloatTensor(combined_features).unsqueeze(0).to(self.device)
+        model_input = torch.FloatTensor(feature_matrix).unsqueeze(0).to(self.device)
         
         return model_input
     

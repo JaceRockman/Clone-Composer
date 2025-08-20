@@ -92,10 +92,10 @@ class AudioToNoteSequenceModel(nn.Module):
     def generate_notes(self, audio_features: torch.Tensor,
                       time_steps: np.ndarray,
                       bpm: float = 120.0,
-                      note_threshold: float = 0.5,
+                      note_threshold: float = 0.5,  # Higher threshold for more selective generation
                       fret_threshold: float = 0.3) -> List[Tuple[int, int, int]]:
         """
-        Generate note events from audio features using pure LLM predictions.
+        Generate note events from audio features using model predictions.
         
         Args:
             audio_features: Input audio features
@@ -117,48 +117,73 @@ class AudioToNoteSequenceModel(nn.Module):
         fret_selection = predictions['fret_selection'].cpu().numpy().squeeze()
         duration = predictions['duration'].cpu().numpy().squeeze()
         
-        # Generate notes using pure model predictions
+        # Find time steps where notes should occur (above threshold)
+        note_indices = np.where(has_note > note_threshold)[0]
+        
+        # Generate notes at realistic intervals - be more selective
         notes = []
         resolution = 192  # Standard Clone Hero resolution
         
-        for i, time_sec in enumerate(time_steps):
-            if i >= len(has_note):
-                break
+        # Limit the number of notes to generate (more realistic)
+        max_notes = min(50, len(note_indices))  # Generate at most 50 notes
+        
+        # Select the most confident note predictions
+        if len(note_indices) > max_notes:
+            note_confidences = has_note[note_indices]
+            top_indices = np.argsort(note_confidences)[-max_notes:]
+            candidate_times = note_indices[top_indices]
+        else:
+            candidate_times = note_indices
+        
+        # Add minimum spacing between notes to avoid clustering
+        if len(candidate_times) > 1:
+            spaced_times = [candidate_times[0]]
+            min_spacing = 3  # Minimum 3 time steps between notes
             
-            # Check if there should be a note
-            if has_note[i] > note_threshold:
-                # Get fret probabilities
-                fret_probs = fret_selection[i] if fret_selection.ndim > 1 else fret_selection
+            for time_idx in candidate_times[1:]:
+                if time_idx - spaced_times[-1] >= min_spacing:
+                    spaced_times.append(time_idx)
+            
+            candidate_times = spaced_times
+        
+        # Generate notes at candidate times
+        for i in candidate_times:
+            if i >= len(time_steps):
+                break
                 
-                # Find active frets based on model predictions only
-                active_frets = []
-                
-                for fret_idx in range(6):
-                    if fret_probs[fret_idx] > fret_threshold:
-                        if fret_idx <= 4:
-                            active_frets.append(fret_idx)
-                        else:  # fret_idx == 5 (open string)
-                            active_frets.append(7)
-                
-                # If no frets above threshold, take the highest probability
-                if not active_frets:
-                    best_fret_idx = np.argmax(fret_probs)
-                    if best_fret_idx <= 4:
-                        active_frets = [best_fret_idx]
-                    else:
-                        active_frets = [7]
-                
-                # Convert time to tick
-                tick = int((time_sec * bpm * resolution) / 60)
-                
-                # Convert duration
-                duration_val = duration[i] if duration.ndim > 0 else duration
-                duration_sec = float(duration_val) * 2.0  # Scale to max 2 seconds
-                duration_ticks = int((duration_sec * bpm * resolution) / 60) if duration_sec > 0.1 else 0
-                
-                # Add notes
-                for fret in active_frets:
-                    notes.append((tick, fret, duration_ticks))
+            time_sec = time_steps[i]
+            
+            # Get fret probabilities
+            fret_probs = fret_selection[i] if fret_selection.ndim > 1 else fret_selection
+            
+            # Find active frets
+            active_frets = []
+            for fret_idx in range(6):
+                if fret_probs[fret_idx] > fret_threshold:
+                    if fret_idx <= 4:
+                        active_frets.append(fret_idx)
+                    else:  # fret_idx == 5 (open string)
+                        active_frets.append(7)
+            
+            # If no frets above threshold, take the highest probability
+            if not active_frets:
+                best_fret_idx = np.argmax(fret_probs)
+                if best_fret_idx <= 4:
+                    active_frets = [best_fret_idx]
+                else:
+                    active_frets = [7]
+            
+            # Convert time to tick
+            tick = int((time_sec * bpm * resolution) / 60)
+            
+            # Convert duration
+            duration_val = duration[i] if duration.ndim > 0 else duration
+            duration_sec = float(duration_val) * 2.0  # Scale to max 2 seconds
+            duration_ticks = int((duration_sec * bpm * resolution) / 60) if duration_sec > 0.1 else 0
+            
+            # Add notes
+            for fret in active_frets:
+                notes.append((tick, fret, duration_ticks))
         
         return notes
 

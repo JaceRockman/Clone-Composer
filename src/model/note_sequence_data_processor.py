@@ -65,84 +65,17 @@ class NoteSequenceDataset(Dataset):
     
     def _prepare_audio_features(self, audio_feat: Dict[str, np.ndarray], 
                               duration: float) -> Optional[np.ndarray]:
-        """Prepare audio features for model input."""
-        feature_arrays = []
+        """Prepare audio features for model input using native resolution (no interpolation)."""
+        # Use the feature extractor's approach for consistency
+        from src.audio_processing.feature_extractor import AudioFeatureExtractor
         
-        # Get time information
-        n_frames = audio_feat.get('n_frames', len(audio_feat.get('spectral_centroid', [])))
-        if n_frames == 0:
+        extractor = AudioFeatureExtractor()
+        feature_matrix = extractor.get_feature_matrix_for_model(audio_feat)
+        
+        if feature_matrix is None or feature_matrix.size == 0:
             return None
             
-        original_times = np.linspace(0, duration, n_frames)
-        target_times = np.linspace(0, duration, self.sequence_length)
-        
-        # Spectral features (1D)
-        for key in ['spectral_centroid', 'spectral_rolloff', 'spectral_bandwidth', 'zero_crossing_rate']:
-            if key in audio_feat:
-                feat = audio_feat[key]
-                if feat.ndim == 1 and len(feat) > 0:
-                    min_len = min(len(original_times), len(feat))
-                    if min_len > 0:
-                        times_to_use = original_times[:min_len]
-                        feat_to_use = feat[:min_len]
-                        interp_feat = np.interp(target_times, times_to_use, feat_to_use)
-                        feature_arrays.append(interp_feat.reshape(-1, 1))
-        
-        # MFCC features (2D)
-        if 'mfcc' in audio_feat:
-            mfcc = audio_feat['mfcc']
-            if mfcc.ndim == 2:
-                min_len = min(len(original_times), mfcc.shape[1])
-                if min_len > 0:
-                    times_to_use = original_times[:min_len]
-                    interp_mfcc = []
-                    for i in range(mfcc.shape[0]):
-                        mfcc_coeff = mfcc[i][:min_len]
-                        interp_coeff = np.interp(target_times, times_to_use, mfcc_coeff)
-                        interp_mfcc.append(interp_coeff)
-                    feature_arrays.append(np.array(interp_mfcc).T)
-        
-        # Chroma features (2D)
-        if 'chroma' in audio_feat:
-            chroma = audio_feat['chroma']
-            if chroma.ndim == 2:
-                min_len = min(len(original_times), chroma.shape[1])
-                if min_len > 0:
-                    times_to_use = original_times[:min_len]
-                    interp_chroma = []
-                    for i in range(chroma.shape[0]):
-                        chroma_coeff = chroma[i][:min_len]
-                        interp_coeff = np.interp(target_times, times_to_use, chroma_coeff)
-                        interp_chroma.append(interp_coeff)
-                    feature_arrays.append(np.array(interp_chroma).T)
-        
-        # Onset strength (1D)
-        if 'onset_strength' in audio_feat:
-            onset = audio_feat['onset_strength']
-            if onset.ndim == 1:
-                min_len = min(len(original_times), len(onset))
-                if min_len > 0:
-                    times_to_use = original_times[:min_len]
-                    onset_to_use = onset[:min_len]
-                    interp_onset = np.interp(target_times, times_to_use, onset_to_use)
-                    feature_arrays.append(interp_onset.reshape(-1, 1))
-        
-        # Combine all features
-        if feature_arrays:
-            combined_features = np.concatenate(feature_arrays, axis=1)
-            
-            # Pad or truncate to target dimension (512)
-            target_dim = 512
-            current_dim = combined_features.shape[1]
-            if current_dim < target_dim:
-                padding = np.zeros((combined_features.shape[0], target_dim - current_dim))
-                combined_features = np.concatenate([combined_features, padding], axis=1)
-            elif current_dim > target_dim:
-                combined_features = combined_features[:, :target_dim]
-            
-            return combined_features
-        else:
-            return np.zeros((self.sequence_length, 512))
+        return feature_matrix
     
     def __len__(self) -> int:
         return len(self.sequences)

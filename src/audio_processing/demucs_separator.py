@@ -69,7 +69,6 @@ class DemucsGuitarSeparator:
                 audio_data, sr = librosa.load(str(audio_path), sr=None, mono=False)
                 
                 # Convert to torch tensor format
-                import torch
                 if audio_data.ndim == 1:
                     waveform = torch.FloatTensor(audio_data).unsqueeze(0)
                 else:

@@ -1,82 +1,165 @@
 #!/usr/bin/env python3
 """
-Train the Clone Composer model on prepared training data.
+Train the audio-to-note-sequence model.
 """
 
 import argparse
 import json
-import sys
+import pickle
 from pathlib import Path
+from typing import Dict, List, Optional, Tuple
 
 import torch
+import torch.nn as nn
 import torch.optim as optim
-from torch.utils.tensorboard import SummaryWriter
+from torch.utils.data import DataLoader, Dataset
+import numpy as np
+import pandas as pd
 
-from src.model.note_sequence_model import create_note_sequence_model, NoteSequenceLoss
-from src.model.note_sequence_data_processor import create_note_sequence_dataloaders
+from src.model.note_sequence_model import create_note_sequence_model
+from src.chart_processing.midi_processor import process_training_data
 
 
-def train_model(data_dir: Path,
-                save_dir: Path,
-                model_config: dict,
-                training_config: dict,
-                device: torch.device):
-    """Train Clone Composer note sequence model."""
+class AudioNoteDataset(Dataset):
+    """Dataset for audio features and note sequences."""
     
-    # Create save directory
-    save_dir.mkdir(parents=True, exist_ok=True)
+    def __init__(self, processed_data_dir: Path, sequence_length: int = 100):
+        """
+        Initialize dataset.
+        
+        Args:
+            processed_data_dir: Directory with processed training data
+            sequence_length: Length of sequences for training
+        """
+        self.processed_data_dir = processed_data_dir
+        self.sequence_length = sequence_length
+        
+        # Load all processed song data
+        self.song_data = []
+        for pkl_file in processed_data_dir.glob("*_processed.pkl"):
+            with open(pkl_file, 'rb') as f:
+                song_data = pickle.load(f)
+                self.song_data.append(song_data)
+        
+        print(f"Loaded {len(self.song_data)} songs for training")
     
-    # Setup logging
-    writer = SummaryWriter(save_dir / "logs")
+    def __len__(self) -> int:
+        return len(self.song_data)
     
-    # Load data
-    print("Loading training data...")
-    train_loader, val_loader = create_note_sequence_dataloaders(
-        data_dir=data_dir,
-        sequence_length=training_config['sequence_length'],
-        batch_size=training_config['batch_size'],
-        test_size=training_config['test_size']
-    )
+    def __getitem__(self, idx: int) -> Tuple[torch.Tensor, torch.Tensor]:
+        """
+        Get a training sample.
+        
+        Args:
+            idx: Index of the song
+            
+        Returns:
+            Tuple of (audio_features, note_targets)
+        """
+        song_data = self.song_data[idx]
+        
+        # Get audio features
+        audio_features = song_data['audio_features']
+        
+        # Get chart notes
+        chart_notes = song_data['chart_notes']
+        
+        # Convert to training format
+        audio_input = self._prepare_audio_features(audio_features)
+        note_targets = self._prepare_note_targets(chart_notes, audio_features.get('duration', 60.0))
+        
+        return audio_input, note_targets
     
-    print(f"Train batches: {len(train_loader)}")
-    print(f"Val batches: {len(val_loader)}")
+    def _prepare_audio_features(self, audio_features: Dict) -> torch.Tensor:
+        """Prepare audio features for model input using optimized chart-relevant features."""
+        # Use the new chart-relevant features
+        chart_features = audio_features.get('chart_features', {})
+        
+        # Create optimized feature matrix using the new method
+        from src.audio_processing.feature_extractor import AudioFeatureExtractor
+        extractor = AudioFeatureExtractor()
+        
+        # Generate the optimized feature matrix
+        feature_matrix = extractor.get_feature_matrix_for_model(
+            audio_features, sequence_length=self.sequence_length
+        )
+        
+        return torch.FloatTensor(feature_matrix)
     
-    # Create model
-    print("Creating model...")
-    model = create_note_sequence_model(
-        audio_input_dim=model_config['audio_input_dim'],
-        hidden_dim=model_config['hidden_dim'],
-        num_layers=model_config.get('num_layers', 6),
-        num_heads=model_config['num_heads'],
-        dropout=model_config['dropout']
-    )
+    def _prepare_note_targets(self, chart_notes: List, duration: float) -> torch.Tensor:
+        """Prepare note targets for training using chart notes."""
+        # Initialize targets: [has_note, fret_0, fret_1, fret_2, fret_3, fret_4, fret_open, duration]
+        targets = np.zeros((self.sequence_length, 8))
+        
+        if not chart_notes:
+            return torch.FloatTensor(targets)
+        
+        # Convert chart notes to time-based format
+        # Sort notes by tick first to ensure proper ordering
+        sorted_notes = sorted(chart_notes, key=lambda n: n.tick)
+        
+        for i, note in enumerate(sorted_notes):
+            # Distribute notes evenly across the sequence length
+            time_idx = int((i / len(sorted_notes)) * self.sequence_length)
+            
+            if 0 <= time_idx < self.sequence_length:
+                # Mark that there's a note
+                targets[time_idx, 0] = 1.0
+                
+                # Set fret (one-hot encoding)
+                if 0 <= note.fret <= 4:
+                    targets[time_idx, 1 + note.fret] = 1.0
+                elif note.fret == 7:  # Open string
+                    targets[time_idx, 6] = 1.0
+                
+                # Set duration (normalized - use a fixed small value for now)
+                targets[time_idx, 7] = 0.1
+        
+        return torch.FloatTensor(targets)
+
+
+def train_model(model: nn.Module,
+                train_loader: DataLoader,
+                val_loader: DataLoader,
+                num_epochs: int,
+                learning_rate: float,
+                device: torch.device,
+                save_dir: Path) -> Dict:
+    """
+    Train the model.
     
+    Args:
+        model: Model to train
+        train_loader: Training data loader
+        val_loader: Validation data loader
+        num_epochs: Number of training epochs
+        learning_rate: Learning rate
+        device: Device to train on
+        save_dir: Directory to save checkpoints
+        
+    Returns:
+        Training history
+    """
     model.to(device)
     
-    # Count parameters
-    total_params = sum(p.numel() for p in model.parameters())
-    trainable_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
+    # Loss function and optimizer
+    criterion = nn.BCELoss()  # Use BCELoss since model already applies sigmoid
+    optimizer = optim.Adam(model.parameters(), lr=learning_rate)
+    scheduler = optim.lr_scheduler.ReduceLROnPlateau(optimizer, patience=5, factor=0.5)
     
-    print(f"Model parameters: {total_params:,}")
-    print(f"Trainable parameters: {trainable_params:,}")
+    # Training history
+    history = {
+        'train_loss': [],
+        'val_loss': [],
+        'best_val_loss': float('inf')
+    }
     
-    # Setup training
-    criterion = NoteSequenceLoss()
-    optimizer = optim.AdamW(model.parameters(), 
-                           lr=training_config['learning_rate'], 
-                           weight_decay=training_config['weight_decay'])
-    scheduler = optim.lr_scheduler.ReduceLROnPlateau(optimizer, mode='min', patience=5, factor=0.5)
-    
-    best_val_loss = float('inf')
-    num_epochs = training_config['num_epochs']
-    
-    print(f"\\nStarting training for {num_epochs} epochs")
+    save_dir.mkdir(parents=True, exist_ok=True)
     
     for epoch in range(num_epochs):
-        # Training
+        # Training phase
         model.train()
         train_loss = 0.0
-        train_samples = 0
         
         for batch_idx, (audio_features, note_targets) in enumerate(train_loader):
             audio_features = audio_features.to(device)
@@ -87,350 +170,180 @@ def train_model(data_dir: Path,
             # Forward pass
             predictions = model(audio_features)
             
-            # Calculate loss
-            loss = criterion(predictions, note_targets)
+            # Combine predictions into single tensor for loss calculation
+            # Format: [has_note, fret_0, fret_1, fret_2, fret_3, fret_4, fret_open, duration]
+            combined_outputs = torch.cat([
+                predictions['has_note'],
+                predictions['fret_selection'],
+                predictions['duration']
+            ], dim=-1)
+            
+            # Debug: Check for NaN values
+            if torch.isnan(combined_outputs).any():
+                print(f"Warning: NaN in model outputs")
+                print(f"has_note range: {predictions['has_note'].min():.4f} - {predictions['has_note'].max():.4f}")
+                print(f"fret_selection range: {predictions['fret_selection'].min():.4f} - {predictions['fret_selection'].max():.4f}")
+                print(f"duration range: {predictions['duration'].min():.4f} - {predictions['duration'].max():.4f}")
+            
+            if torch.isnan(note_targets).any():
+                print(f"Warning: NaN in targets")
+            
+            loss = criterion(combined_outputs, note_targets)
             
             # Backward pass
             loss.backward()
-            
-            # Gradient clipping
-            torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
-            
             optimizer.step()
             
-            train_loss += loss.item() * audio_features.size(0)
-            train_samples += audio_features.size(0)
+            train_loss += loss.item()
             
             if batch_idx % 10 == 0:
-                current_lr = optimizer.param_groups[0]['lr']
-                print(f"Epoch {epoch}, Batch {batch_idx}/{len(train_loader)}, "
-                      f"Loss: {loss.item():.4f}, LR: {current_lr:.2e}")
+                print(f"Epoch {epoch+1}/{num_epochs}, Batch {batch_idx}/{len(train_loader)}, "
+                      f"Loss: {loss.item():.4f}")
         
-        avg_train_loss = train_loss / train_samples
+        train_loss /= len(train_loader)
         
-        # Validation
-        if epoch % training_config['validate_every'] == 0:
-            model.eval()
-            val_loss = 0.0
-            val_samples = 0
-            
-            with torch.no_grad():
-                for audio_features, note_targets in val_loader:
-                    audio_features = audio_features.to(device)
-                    note_targets = note_targets.to(device)
-                    
-                    predictions = model(audio_features)
-                    loss = criterion(predictions, note_targets)
-                    
-                    val_loss += loss.item() * audio_features.size(0)
-                    val_samples += audio_features.size(0)
-            
-            avg_val_loss = val_loss / val_samples
-            
-            # Update learning rate
-            scheduler.step(avg_val_loss)
-            
-            # Log metrics
-            writer.add_scalar('Loss/Train', avg_train_loss, epoch)
-            writer.add_scalar('Loss/Validation', avg_val_loss, epoch)
-            writer.add_scalar('Learning_Rate', optimizer.param_groups[0]['lr'], epoch)
-            
-            print(f"Epoch {epoch}: Train Loss: {avg_train_loss:.4f}, Val Loss: {avg_val_loss:.4f}")
-            
-            # Save best model
-            if avg_val_loss < best_val_loss:
-                best_val_loss = avg_val_loss
-                checkpoint = {
-                    'epoch': epoch,
-                    'model_state_dict': model.state_dict(),
-                    'optimizer_state_dict': optimizer.state_dict(),
-                    'scheduler_state_dict': scheduler.state_dict(),
-                    'train_loss': avg_train_loss,
-                    'val_loss': avg_val_loss,
-                    'model_config': model_config,
-                    'model_type': 'note_sequence'
-                }
+        # Validation phase
+        model.eval()
+        val_loss = 0.0
+        
+        with torch.no_grad():
+            for audio_features, note_targets in val_loader:
+                audio_features = audio_features.to(device)
+                note_targets = note_targets.to(device)
                 
-                try:
-                    torch.save(checkpoint, save_dir / "best_model.pt")
-                    print(f"New best model saved with validation loss: {avg_val_loss:.4f}")
-                except Exception as e:
-                    print(f"Warning: Could not save best model: {e}")
-                    # Try alternative filename
-                    try:
-                        torch.save(checkpoint, save_dir / f"best_model_epoch_{epoch}.pt")
-                        print(f"Saved as alternative: best_model_epoch_{epoch}.pt")
-                    except Exception as e2:
-                        print(f"Could not save model at all: {e2}")
+                predictions = model(audio_features)
+                
+                # Combine predictions into single tensor for loss calculation
+                combined_outputs = torch.cat([
+                    predictions['has_note'],
+                    predictions['fret_selection'],
+                    predictions['duration']
+                ], dim=-1)
+                
+                loss = criterion(combined_outputs, note_targets)
+                val_loss += loss.item()
         
-        # Save regular checkpoint
-        if epoch % training_config['save_every'] == 0:
+        val_loss /= len(val_loader)
+        
+        # Update learning rate
+        scheduler.step(val_loss)
+        
+        # Save history
+        history['train_loss'].append(train_loss)
+        history['val_loss'].append(val_loss)
+        
+        print(f"Epoch {epoch+1}/{num_epochs}: "
+              f"Train Loss: {train_loss:.4f}, Val Loss: {val_loss:.4f}")
+        
+        # Save best model
+        if val_loss < history['best_val_loss']:
+            history['best_val_loss'] = val_loss
+            
+            # Save checkpoint
             checkpoint = {
                 'epoch': epoch,
                 'model_state_dict': model.state_dict(),
                 'optimizer_state_dict': optimizer.state_dict(),
-                'scheduler_state_dict': scheduler.state_dict(),
-                'train_loss': avg_train_loss,
-                'val_loss': avg_val_loss if epoch % training_config['validate_every'] == 0 else None,
-                'model_config': model_config,
-                'model_type': 'note_sequence'
+                'train_loss': train_loss,
+                'val_loss': val_loss,
+                'model_config': {
+                    'audio_input_dim': 15,  # New optimized feature dimension
+                    'hidden_dim': 256,
+                    'num_layers': 6,
+                    'num_heads': 8,
+                    'dropout': 0.1
+                }
             }
             
-            try:
-                torch.save(checkpoint, save_dir / f"checkpoint_epoch_{epoch}.pt")
-                print(f"Checkpoint saved for epoch {epoch}")
-            except Exception as e:
-                print(f"Warning: Could not save checkpoint for epoch {epoch}: {e}")
+            torch.save(checkpoint, save_dir / 'best_model.pt')
+            print(f"Saved best model (val_loss: {val_loss:.4f})")
+        
+        # Save regular checkpoint
+        if (epoch + 1) % 10 == 0:
+            torch.save(checkpoint, save_dir / f'checkpoint_epoch_{epoch}.pt')
     
-    writer.close()
-    print(f"\\nTraining completed! Best validation loss: {best_val_loss:.4f}")
-    print(f"Models saved in: {save_dir}")
+    return history
 
 
 def main():
-    parser = argparse.ArgumentParser(
-        description="Train Clone Composer model",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""
-Examples:
-  python train_model.py data/quick_training_data
-  python train_model.py data/quick_training_data --epochs 30 --batch-size 4
-  python train_model.py data/quick_training_data --resume checkpoints/best_model.pt
-  python train_model.py data/quick_training_data --config config.json
-        """
-    )
-    
-    parser.add_argument(
-        "data_dir",
-        help="Directory containing prepared training data"
-    )
-    
-    parser.add_argument(
-        "--save-dir",
-        default="checkpoints",
-        help="Directory to save model checkpoints (default: checkpoints)"
-    )
-    
-    parser.add_argument(
-        "--config",
-        help="Path to JSON configuration file"
-    )
-    
-    # Training parameters
-    parser.add_argument(
-        "--epochs",
-        type=int,
-        default=50,
-        help="Number of training epochs (default: 50)"
-    )
-    
-    parser.add_argument(
-        "--batch-size",
-        type=int,
-        default=16,
-        help="Batch size (default: 16)"
-    )
-    
-    parser.add_argument(
-        "--learning-rate",
-        type=float,
-        default=1e-4,
-        help="Learning rate (default: 1e-4)"
-    )
-    
-    parser.add_argument(
-        "--weight-decay",
-        type=float,
-        default=1e-5,
-        help="Weight decay (default: 1e-5)"
-    )
-    
-    parser.add_argument(
-        "--sequence-length",
-        type=int,
-        default=100,
-        help="Sequence length for training (default: 100)"
-    )
-    
-    parser.add_argument(
-        "--test-size",
-        type=float,
-        default=0.2,
-        help="Fraction of data for testing (default: 0.2)"
-    )
-    
-    # Model parameters
-    parser.add_argument(
-        "--hidden-dim",
-        type=int,
-        default=256,
-        help="Hidden dimension (default: 256)"
-    )
-    
-    parser.add_argument(
-        "--encoder-layers",
-        type=int,
-        default=4,
-        help="Number of encoder layers (default: 4)"
-    )
-    
-    parser.add_argument(
-        "--decoder-layers",
-        type=int,
-        default=4,
-        help="Number of decoder layers (default: 4)"
-    )
-    
-    parser.add_argument(
-        "--num-heads",
-        type=int,
-        default=8,
-        help="Number of attention heads (default: 8)"
-    )
-    
-    parser.add_argument(
-        "--dropout",
-        type=float,
-        default=0.1,
-        help="Dropout rate (default: 0.1)"
-    )
-    
-    # Training control
-    parser.add_argument(
-        "--validate-every",
-        type=int,
-        default=1,
-        help="Validate every N epochs (default: 1)"
-    )
-    
-    parser.add_argument(
-        "--save-every",
-        type=int,
-        default=5,
-        help="Save checkpoint every N epochs (default: 5)"
-    )
-    
-    parser.add_argument(
-        "--early-stopping",
-        type=int,
-        default=10,
-        help="Early stopping patience (default: 10)"
-    )
-    
-    parser.add_argument(
-        "--resume",
-        help="Path to checkpoint to resume training from"
-    )
-    
-    parser.add_argument(
-        "--device",
-        choices=["auto", "cpu", "cuda"],
-        default="auto",
-        help="Device to use for training (default: auto)"
-    )
-    
-
+    parser = argparse.ArgumentParser(description='Train audio-to-note-sequence model')
+    parser.add_argument('--training_dir', type=str, required=True,
+                       help='Path to training data directory')
+    parser.add_argument('--output_dir', type=str, default='checkpoints',
+                       help='Output directory for checkpoints')
+    parser.add_argument('--processed_data_dir', type=str, default='processed_data',
+                       help='Directory for processed training data')
+    parser.add_argument('--batch_size', type=int, default=8,
+                       help='Batch size for training')
+    parser.add_argument('--num_epochs', type=int, default=100,
+                       help='Number of training epochs')
+    parser.add_argument('--learning_rate', type=float, default=0.001,
+                       help='Learning rate')
+    parser.add_argument('--max_songs', type=int, default=None,
+                       help='Maximum number of songs to process')
+    parser.add_argument('--sequence_length', type=int, default=100,
+                       help='Length of sequences for training')
+    parser.add_argument('--use_demucs', action='store_true',
+                       help='Use Demucs for source separation when guitar tracks not available')
     
     args = parser.parse_args()
     
-    # Check data directory
-    data_dir = Path(args.data_dir)
-    if not data_dir.exists():
-        print(f"Error: Data directory does not exist: {data_dir}")
-        sys.exit(1)
+    # Setup paths
+    training_dir = Path(args.training_dir)
+    output_dir = Path(args.output_dir)
+    processed_data_dir = Path(args.processed_data_dir)
     
-    # Load configuration from file if provided
-    config = {}
-    if args.config:
-        config_path = Path(args.config)
-        if not config_path.exists():
-            print(f"Error: Configuration file does not exist: {config_path}")
-            sys.exit(1)
-        
-        with open(config_path, 'r') as f:
-            config = json.load(f)
-        print(f"Loaded configuration from: {config_path}")
+    # Process training data if not already done
+    if not processed_data_dir.exists() or not list(processed_data_dir.glob("*_processed.pkl")):
+        print("Processing training data...")
+        process_training_data(training_dir, processed_data_dir, args.max_songs, args.use_demucs)
     
-    # Set device
-    if args.device == "auto":
-        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    else:
-        device = torch.device(args.device)
+    # Create dataset
+    print("Creating dataset...")
+    dataset = AudioNoteDataset(processed_data_dir, args.sequence_length)
     
+    # Split into train/val
+    train_size = int(0.8 * len(dataset))
+    val_size = len(dataset) - train_size
+    train_dataset, val_dataset = torch.utils.data.random_split(dataset, [train_size, val_size])
+    
+    # Create data loaders
+    train_loader = DataLoader(train_dataset, batch_size=args.batch_size, shuffle=True)
+    val_loader = DataLoader(val_dataset, batch_size=args.batch_size, shuffle=False)
+    
+    print(f"Training samples: {len(train_dataset)}")
+    print(f"Validation samples: {len(val_dataset)}")
+    
+    # Create model
+    print("Creating model...")
+    model = create_note_sequence_model(
+        audio_input_dim=15,  # New optimized feature dimension
+        hidden_dim=256,
+        num_layers=6,
+        num_heads=8,
+        dropout=0.1
+    )
+    
+    # Train model
+    print("Starting training...")
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"Using device: {device}")
     
-    # Model configuration (command line args override config file)
-    model_config_from_file = config.get('model_config', {})
-    model_config = {
-        'audio_input_dim': model_config_from_file.get('audio_input_dim', 512),
-        'chart_output_dim': model_config_from_file.get('chart_output_dim', 12),
-        'hidden_dim': model_config_from_file.get('hidden_dim', args.hidden_dim),
-        'num_encoder_layers': model_config_from_file.get('num_encoder_layers', args.encoder_layers),
-        'num_decoder_layers': model_config_from_file.get('num_decoder_layers', args.decoder_layers),
-        'num_heads': model_config_from_file.get('num_heads', args.num_heads),
-        'dropout': model_config_from_file.get('dropout', args.dropout)
-    }
+    history = train_model(
+        model=model,
+        train_loader=train_loader,
+        val_loader=val_loader,
+        num_epochs=args.num_epochs,
+        learning_rate=args.learning_rate,
+        device=device,
+        save_dir=output_dir
+    )
     
-    # Training configuration
-    training_config_from_file = config.get('training_config', {})
-    training_config = {
-        'num_epochs': training_config_from_file.get('num_epochs', args.epochs),
-        'batch_size': training_config_from_file.get('batch_size', args.batch_size),
-        'learning_rate': training_config_from_file.get('learning_rate', args.learning_rate),
-        'weight_decay': training_config_from_file.get('weight_decay', args.weight_decay),
-        'sequence_length': training_config_from_file.get('sequence_length', args.sequence_length),
-        'test_size': training_config_from_file.get('test_size', args.test_size),
-        'validate_every': training_config_from_file.get('validate_every', args.validate_every),
-        'save_every': training_config_from_file.get('save_every', args.save_every),
-        'early_stopping_patience': training_config_from_file.get('early_stopping_patience', args.early_stopping)
-    }
+    # Save training history
+    with open(output_dir / 'training_history.json', 'w') as f:
+        json.dump(history, f, indent=2)
     
-    print("Training Configuration:")
-    print(f"  Data directory: {data_dir}")
-    print(f"  Save directory: {args.save_dir}")
-    print(f"  Epochs: {training_config['num_epochs']}")
-    print(f"  Batch size: {training_config['batch_size']}")
-    print(f"  Learning rate: {training_config['learning_rate']}")
-    print(f"  Sequence length: {training_config['sequence_length']}")
-    print(f"  Hidden dimension: {model_config['hidden_dim']}")
-    print()
-    
-    try:
-        save_dir = Path(args.save_dir)
-        
-        # Train note sequence model
-        train_model(
-            data_dir=data_dir,
-            save_dir=save_dir,
-            model_config=model_config,
-            training_config=training_config,
-            device=device
-        )
-        
-        print("Training completed successfully!")
-        
-        # Save final configuration
-        final_config = {
-            'model_config': model_config,
-            'training_config': training_config,
-            'model_type': 'note_sequence',
-            'device': str(device)
-        }
-        
-        config_save_path = Path(args.save_dir) / "training_config.json"
-        with open(config_save_path, 'w') as f:
-            json.dump(final_config, f, indent=2)
-        
-        print(f"Training configuration saved to: {config_save_path}")
-        
-    except KeyboardInterrupt:
-        print("\nTraining interrupted by user")
-        sys.exit(1)
-    except Exception as e:
-        print(f"Training failed: {e}")
-        import traceback
-        traceback.print_exc()
-        sys.exit(1)
+    print("Training completed!")
 
 
 if __name__ == "__main__":

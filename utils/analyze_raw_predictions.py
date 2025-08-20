@@ -31,102 +31,35 @@ def load_model(model_path):
 
 
 def prepare_model_input(audio_features, audio_feature_dim=512):
-    """Convert audio features to model input format."""
-    # Recreate the logic from DataProcessor._interpolate_audio_features
-    feature_arrays = []
+    """Convert audio features to model input format using native resolution (no interpolation)."""
+    from src.audio_processing.feature_extractor import AudioFeatureExtractor
     
-    # Get time information
-    duration = audio_features['duration']
-    n_frames = audio_features.get('n_frames', len(audio_features.get('spectral_centroid', [])))
-    original_times = np.linspace(0, duration, n_frames)
+    # Use the feature extractor's approach for consistency
+    extractor = AudioFeatureExtractor()
+    feature_matrix = extractor.get_feature_matrix_for_model(audio_features)
     
-    # For model input, we'll use a fixed sequence length similar to training
-    target_length = 100  # Typical sequence length used in training
-    target_times = np.linspace(0, duration, target_length)
+    if feature_matrix is None or feature_matrix.size == 0:
+        duration = audio_features.get('duration', 60.0)
+        # Use a reasonable default sequence length based on timing features
+        default_length = int(duration * 44100 / 512)  # Approximate frames at sr=44100, hop=512
+        time_axis = np.linspace(0, duration, default_length)
+        return torch.zeros(default_length, audio_feature_dim), time_axis
     
-    # Spectral features (1D)
-    for key in ['spectral_centroid', 'spectral_rolloff', 'spectral_bandwidth', 'zero_crossing_rate']:
-        if key in audio_features:
-            feat = audio_features[key]
-            if feat.ndim == 1:
-                min_len = min(len(original_times), len(feat))
-                if min_len > 0:
-                    times_to_use = original_times[:min_len]
-                    feat_to_use = feat[:min_len]
-                    interp_feat = np.interp(target_times, times_to_use, feat_to_use)
-                    feature_arrays.append(interp_feat.reshape(-1, 1))
+    # Create time axis based on actual feature length (native resolution)
+    duration = audio_features.get('duration', 60.0)
+    time_axis = np.linspace(0, duration, feature_matrix.shape[0])
     
-    # MFCC features (2D)
-    if 'mfcc' in audio_features:
-        mfcc = audio_features['mfcc']
-        if mfcc.ndim == 2:
-            min_len = min(len(original_times), mfcc.shape[1])
-            if min_len > 0:
-                times_to_use = original_times[:min_len]
-                interp_mfcc = []
-                for i in range(mfcc.shape[0]):
-                    mfcc_coeff = mfcc[i][:min_len]
-                    interp_coeff = np.interp(target_times, times_to_use, mfcc_coeff)
-                    interp_mfcc.append(interp_coeff)
-                feature_arrays.append(np.array(interp_mfcc).T)
+    # Pad or truncate to target dimension if needed
+    current_dim = feature_matrix.shape[1]
+    if current_dim < audio_feature_dim:
+        # Pad with zeros
+        padding = np.zeros((feature_matrix.shape[0], audio_feature_dim - current_dim))
+        feature_matrix = np.concatenate([feature_matrix, padding], axis=1)
+    elif current_dim > audio_feature_dim:
+        # Truncate
+        feature_matrix = feature_matrix[:, :audio_feature_dim]
     
-    # Chroma features (2D)
-    if 'chroma' in audio_features:
-        chroma = audio_features['chroma']
-        if chroma.ndim == 2:
-            min_len = min(len(original_times), chroma.shape[1])
-            if min_len > 0:
-                times_to_use = original_times[:min_len]
-                interp_chroma = []
-                for i in range(chroma.shape[0]):
-                    chroma_coeff = chroma[i][:min_len]
-                    interp_coeff = np.interp(target_times, times_to_use, chroma_coeff)
-                    interp_chroma.append(interp_coeff)
-                feature_arrays.append(np.array(interp_chroma).T)
-    
-    # Spectral contrast (2D)
-    if 'spectral_contrast' in audio_features:
-        contrast = audio_features['spectral_contrast']
-        if contrast.ndim == 2:
-            min_len = min(len(original_times), contrast.shape[1])
-            if min_len > 0:
-                times_to_use = original_times[:min_len]
-                interp_contrast = []
-                for i in range(contrast.shape[0]):
-                    contrast_coeff = contrast[i][:min_len]
-                    interp_coeff = np.interp(target_times, times_to_use, contrast_coeff)
-                    interp_contrast.append(interp_coeff)
-                feature_arrays.append(np.array(interp_contrast).T)
-    
-    # Onset strength (1D)
-    if 'onset_strength' in audio_features:
-        onset = audio_features['onset_strength']
-        if onset.ndim == 1:
-            min_len = min(len(original_times), len(onset))
-            if min_len > 0:
-                times_to_use = original_times[:min_len]
-                onset_to_use = onset[:min_len]
-                interp_onset = np.interp(target_times, times_to_use, onset_to_use)
-                feature_arrays.append(interp_onset.reshape(-1, 1))
-    
-    # Combine all features
-    if feature_arrays:
-        combined_features = np.concatenate(feature_arrays, axis=1)
-        
-        # Pad or truncate to target dimension
-        current_dim = combined_features.shape[1]
-        if current_dim < audio_feature_dim:
-            # Pad with zeros
-            padding = np.zeros((combined_features.shape[0], audio_feature_dim - current_dim))
-            combined_features = np.concatenate([combined_features, padding], axis=1)
-        elif current_dim > audio_feature_dim:
-            # Truncate
-            combined_features = combined_features[:, :audio_feature_dim]
-        
-        return torch.tensor(combined_features, dtype=torch.float32), target_times
-    else:
-        # Return zeros if no features
-        return torch.zeros(target_length, audio_feature_dim), target_times
+    return torch.tensor(feature_matrix, dtype=torch.float32), time_axis
 
 
 def analyze_model_predictions(features_path, model_path):
@@ -278,17 +211,15 @@ def plot_prediction_analysis(predictions, audio_features, time_axis, output_path
     
     # Plot 3: Onset Strength Comparison
     if 'onset_strength' in audio_features:
-        # Get onset strength on same time scale
+        # Get onset strength at native resolution (no interpolation)
         onset_strength = audio_features['onset_strength']
         original_duration = audio_features['duration']
         original_times = np.linspace(0, original_duration, len(onset_strength))
         
-        # Interpolate onset strength to match prediction time axis
-        interp_onset = np.interp(time_axis, original_times, onset_strength)
-        
-        axes[1,0].plot(time_axis, interp_onset / interp_onset.max(), 'gray', 
-                      alpha=0.7, label='Onset Strength (normalized)')
-        axes[1,0].plot(time_axis, note_density, 'blue', alpha=0.8, label='Note Density Prediction')
+        # Plot both at their native resolutions
+        axes[1,0].plot(original_times, onset_strength / onset_strength.max(), 'gray', 
+                      alpha=0.7, label='Onset Strength (normalized)', linewidth=1)
+        axes[1,0].plot(time_axis, note_density, 'blue', alpha=0.8, label='Note Density Prediction', linewidth=2)
         axes[1,0].set_title('Prediction vs Audio Onsets')
         axes[1,0].set_ylabel('Normalized Strength')
         axes[1,0].legend()
