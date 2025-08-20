@@ -147,22 +147,24 @@ class DemucsGuitarSeparator:
         return guitar_paths
 
 
-def separate_training_data(data_dir: Union[str, Path]) -> None:
+def isolate_guitar_stem(data_dir: Union[str, Path]) -> None:
     """
     Process all MP3 files in training data directory to extract guitar stems.
     
     Args:
-        data_dir: Path to training data directory containing subdirectories with MP3 files
+        data_dir: Path to training data directory containing subdirectories with audio files
     """
     data_dir = Path(data_dir)
     separator = DemucsGuitarSeparator()
     
-    # Find all MP3 files in subdirectories
-    # Find all audio files (mp3, opus, wav, etc.)
+    # Find all audio files (mp3, opus, wav, etc.) but exclude guitar stems
     audio_extensions = ['*.mp3', '*.opus', '*.wav', '*.flac', '*.m4a', '*.ogg']
     audio_files = []
     for ext in audio_extensions:
-        audio_files.extend(data_dir.rglob(ext))
+        for file_path in data_dir.rglob(ext):
+            # Skip guitar stem files
+            if not file_path.name.endswith('_guitar_stem.wav'):
+                audio_files.append(file_path)
     
     mp3_files = audio_files  # Keep variable name for compatibility
     
@@ -175,11 +177,11 @@ def separate_training_data(data_dir: Union[str, Path]) -> None:
     for mp3_file in mp3_files:
         print(f"\nProcessing: {mp3_file}")
         
-        # Check if guitar stem already exists
+        # Check if guitar stem already exists and delete it to force regeneration
         stem_path = mp3_file.parent / f"{mp3_file.stem}_guitar_stem.wav"
         if stem_path.exists():
-            print(f"Guitar stem already exists: {stem_path}")
-            continue
+            print(f"Deleting existing guitar stem: {stem_path}")
+            stem_path.unlink()
         
         try:
             guitar_path = separator.separate_audio(mp3_file)
@@ -196,4 +198,4 @@ if __name__ == "__main__":
         sys.exit(1)
     
     data_directory = sys.argv[1]
-    separate_training_data(data_directory)
+    isolate_guitar_stem(data_directory)

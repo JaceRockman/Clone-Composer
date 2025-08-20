@@ -12,7 +12,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from src.audio_processing.demucs_separator import separate_training_data
+from src.audio_processing.demucs_separator import isolate_guitar_stem
 from src.audio_processing.feature_extractor import extract_features_for_training_data, create_feature_summary
 from src.chart_processing.chart_parser import process_training_charts
 
@@ -78,7 +78,7 @@ Examples:
         # Step 1: Audio separation
         if not args.skip_separation and not args.chart_only:
             print("\n1. Extracting guitar stems using Demucs...")
-            separate_training_data(data_dir)
+            isolate_guitar_stem(data_dir)
             print("✓ Guitar stem extraction completed")
         else:
             print("\n1. Skipping guitar stem extraction")
