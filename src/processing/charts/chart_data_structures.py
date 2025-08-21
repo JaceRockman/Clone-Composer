@@ -40,6 +40,67 @@ class NoteType(Enum):
     # Star Power
     STAR_POWER = 8  # Star Power activation
 
+@dataclass
+class ChartSongInfo:
+    """Song info section of a Clone Hero chart file."""
+    metadata: Dict[str, str] = {
+        "name": "",
+        "artist": "",
+        "charter": "",
+        "album": "",
+        "year": "",
+        "genre": "",
+        "resolution": "",
+        "difficulty": "",
+        "musicStream": ""
+    }
+    
+    def to_chart_line(self) -> str:
+        """Convert to Clone Hero chart file line format."""
+        lines = []
+        
+        # Add non-empty fields only
+        for key, value in self.metadata.items():
+            if value:  # Only include non-empty values
+                lines.append(f"  {key} = {value}")
+        
+        return "\n".join(lines)
+    
+    @classmethod
+    def from_chart_line(cls, line: str) -> Dict[str, str]:
+        """Parse a single chart line and return field name and value."""
+        # Parse line like "  Name = The Final Countdown"
+        parts = line.strip().split('=')
+        if len(parts) != 2:
+            raise ValueError(f"Invalid chart line format: {line}")
+        
+        key = parts[0].strip()
+        value = parts[1].strip()
+        
+        return {key: value}
+    
+    @classmethod
+    def from_chart_lines(cls, lines: List[str]) -> 'ChartSongInfo':
+        """Create ChartSongInfo from multiple chart file lines."""
+        metadata = {}
+        
+        for line in lines:
+            line = line.strip()
+            if not line or line.startswith('[') or line.startswith('{') or line.startswith('}'):
+                continue
+                
+            try:
+                field_dict = cls.from_chart_line(line)
+                metadata.update(field_dict)
+            except ValueError:
+                continue  # Skip invalid lines
+        
+        return cls(metadata=metadata)
+    
+    def update_from_line(self, line: str) -> None:
+        """Update metadata from a single chart line."""
+        field_dict = self.from_chart_line(line)
+        self.metadata.update(field_dict)
 
 @dataclass
 class ChartNoteEvent:
@@ -285,7 +346,7 @@ class ChartSyncTrackSection:
 @dataclass
 class ChartFile:
     """Complete Clone Hero chart file structure."""
-    song_info: Dict[str, str]  # [Song] section metadata
+    song_info: ChartSongInfo  # [Song] section metadata
     sync_track: ChartSyncTrackSection   # [SyncTrack] section
     expert_single: ChartNotesSection  # [ExpertSingle] section
     hard_single: Optional[ChartNotesSection] = None
