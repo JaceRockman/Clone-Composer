@@ -10,7 +10,8 @@ from typing import Dict, List, Tuple, Optional
 from dataclasses import dataclass
 import pickle
 
-from .chart_parser import ChartParser, Note
+from .chart_parser import ChartParser
+from .chart_data_structures import ChartNoteEvent, NoteCode
 
 
 @dataclass
@@ -47,30 +48,32 @@ class NoteSequenceProcessor:
             List of note events
         """
         # Parse chart
-        metadata, notes_by_difficulty = self.chart_parser.parse_chart_file(chart_path)
+        chart_file = self.chart_parser.parse_chart_file(chart_path)
         
         # Get expert notes (or fall back to other difficulties)
-        notes = notes_by_difficulty.get('expert', [])
-        if not notes:
+        expert_section = chart_file.expert_single
+        if not expert_section or not expert_section.get_notes():
             # Try other difficulties
             for difficulty in ['hard', 'medium', 'easy']:
-                if difficulty in notes_by_difficulty:
-                    notes = notes_by_difficulty[difficulty]
-                    break
+                try:
+                    section = chart_file.get_notes_for_difficulty(difficulty)
+                    if section and section.get_notes():
+                        expert_section = section
+                        break
+                except ValueError:
+                    continue
         
-        if not notes:
+        if not expert_section or not expert_section.get_notes():
             return []
         
-        # Extract timing info
-        resolution = metadata.resolution
-        bpm = 120.0  # Default BPM, should be extracted from chart if available
-        
-        # Convert notes to events
+        # Get notes and convert to events
+        notes = expert_section.get_notes()
         note_events = []
+        
         for note in notes:
-            # Convert tick to time
-            time_sec = (note.tick * 60.0) / (bpm * resolution)
-            duration_sec = (note.duration * 60.0) / (bpm * resolution) if note.duration > 0 else 0.0
+            # Convert tick to time using the chart parser's method
+            time_sec = self.chart_parser.ticks_to_seconds(note.position, chart_file)
+            duration_sec = self.chart_parser.ticks_to_seconds(note.length, chart_file) if note.length > 0 else 0.0
             
             # Skip notes beyond max duration
             if max_duration and time_sec > max_duration:
@@ -78,9 +81,9 @@ class NoteSequenceProcessor:
             
             note_events.append(NoteEvent(
                 time=time_sec,
-                fret=note.fret,
+                fret=note.type_value,  # type_value contains the fret number
                 duration=duration_sec,
-                tick=note.tick
+                tick=note.position
             ))
         
         # Sort by time

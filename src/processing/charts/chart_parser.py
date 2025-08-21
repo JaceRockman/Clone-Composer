@@ -3,44 +3,21 @@ Clone Hero chart file parser and processor.
 """
 
 import re
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple, Union
 
 import numpy as np
 import pandas as pd
 
-
-@dataclass
-class Note:
-    """Represents a single note in a chart."""
-    tick: int
-    fret: int  # 0=green, 1=red, 2=yellow, 3=blue, 4=orange, 7=open
-    duration: int = 0  # 0 for tap notes, >0 for sustained notes
-    
-    def __post_init__(self):
-        """Validate note data."""
-        if self.fret < 0 or (self.fret > 4 and self.fret != 7):
-            raise ValueError(f"Invalid fret number: {self.fret}")
-
-
-@dataclass
-class ChartMetadata:
-    """Metadata from chart file."""
-    resolution: int = 192  # Ticks per quarter note
-    offset: float = 0.0
-    bpm_events: List[Tuple[int, float]] = None  # (tick, bpm)
-    time_signature_events: List[Tuple[int, int]] = None  # (tick, numerator)
-    
-    def __post_init__(self):
-        if self.bpm_events is None:
-            self.bpm_events = []
-        if self.time_signature_events is None:
-            self.time_signature_events = []
+from .chart_data_structures import (
+    ChartFile, ChartSongInfo, ChartSyncTrackSection, ChartSyncTrackEvent,
+    ChartNotesSection, ChartNoteEvent, NoteCode, SyncTrackCode,
+    create_note_event, create_star_power_event
+)
 
 
 class ChartParser:
-    """Parser for Clone Hero .chart files."""
+    """Parser for Clone Hero .chart files using standardized data structures."""
     
     def __init__(self):
         self.difficulty_sections = {
@@ -50,15 +27,15 @@ class ChartParser:
             'EasySingle': 'easy'
         }
     
-    def parse_chart_file(self, chart_path: Union[str, Path]) -> Tuple[ChartMetadata, Dict[str, List[Note]]]:
+    def parse_chart_file(self, chart_path: Union[str, Path]) -> ChartFile:
         """
-        Parse a .chart file.
+        Parse a .chart file into a standardized ChartFile structure.
         
         Args:
             chart_path: Path to .chart file
             
         Returns:
-            Tuple of (metadata, notes_by_difficulty)
+            ChartFile object with all parsed data
         """
         chart_path = Path(chart_path)
         if not chart_path.exists():
@@ -67,155 +44,240 @@ class ChartParser:
         with open(chart_path, 'r', encoding='utf-8', errors='ignore') as f:
             content = f.read()
         
-        # Parse metadata
-        metadata = self._parse_metadata(content)
+        # Parse song info
+        song_info = self._parse_song_info(content)
         
-        # Parse notes for each difficulty
-        notes_by_difficulty = {}
-        for section_name, difficulty in self.difficulty_sections.items():
-            notes = self._parse_notes_section(content, section_name)
-            if notes:
-                notes_by_difficulty[difficulty] = notes
+        # Parse sync track
+        sync_track = self._parse_sync_track(content)
         
-        return metadata, notes_by_difficulty
+        # Parse notes sections
+        expert_single = self._parse_notes_section(content, 'ExpertSingle')
+        hard_single = self._parse_notes_section(content, 'HardSingle')
+        medium_single = self._parse_notes_section(content, 'MediumSingle')
+        easy_single = self._parse_notes_section(content, 'EasySingle')
+        
+        return ChartFile(
+            song_info=song_info,
+            sync_track=sync_track,
+            expert_single=expert_single,
+            hard_single=hard_single,
+            medium_single=medium_single,
+            easy_single=easy_single
+        )
     
-    def _parse_metadata(self, content: str) -> ChartMetadata:
-        """Parse metadata from chart content."""
-        metadata = ChartMetadata()
-        
-        # Parse [Song] section
+    def _parse_song_info(self, content: str) -> ChartSongInfo:
+        """Parse [Song] section from chart content."""
         song_match = re.search(r'\[Song\]\s*\{([^}]+)\}', content, re.DOTALL)
-        if song_match:
-            song_content = song_match.group(1)
-            
-            # Resolution
-            res_match = re.search(r'Resolution\s*=\s*(\d+)', song_content)
-            if res_match:
-                metadata.resolution = int(res_match.group(1))
-            
-            # Offset
-            offset_match = re.search(r'Offset\s*=\s*([\d.-]+)', song_content)
-            if offset_match:
-                metadata.offset = float(offset_match.group(1))
+        if not song_match:
+            return ChartSongInfo()
         
-        # Parse [SyncTrack] section for BPM and time signature events
-        sync_match = re.search(r'\[SyncTrack\]\s*\{([^}]+)\}', content, re.DOTALL)
-        if sync_match:
-            sync_content = sync_match.group(1)
-            
-            # BPM events (B events)
-            bpm_matches = re.findall(r'(\d+)\s*=\s*B\s*(\d+)', sync_content)
-            for tick_str, bpm_str in bpm_matches:
-                tick = int(tick_str)
-                # BPM is stored as microseconds per quarter note
-                bpm = 60000000 / int(bpm_str)
-                metadata.bpm_events.append((tick, bpm))
-            
-            # Time signature events (TS events)
-            ts_matches = re.findall(r'(\d+)\s*=\s*TS\s*(\d+)', sync_content)
-            for tick_str, numerator_str in ts_matches:
-                tick = int(tick_str)
-                numerator = int(numerator_str)
-                metadata.time_signature_events.append((tick, numerator))
+        song_content = song_match.group(1)
+        lines = song_content.strip().split('\n')
         
-        return metadata
+        return ChartSongInfo.from_chart_lines(lines)
     
-    def _parse_notes_section(self, content: str, section_name: str) -> List[Note]:
+    def _parse_sync_track(self, content: str) -> ChartSyncTrackSection:
+        """Parse [SyncTrack] section from chart content."""
+        sync_match = re.search(r'\[SyncTrack\]\s*\{([^}]+)\}', content, re.DOTALL)
+        if not sync_match:
+            return ChartSyncTrackSection(events=[])
+        
+        sync_content = sync_match.group(1)
+        lines = sync_content.strip().split('\n')
+        events = []
+        
+        for line in lines:
+            line = line.strip()
+            if not line or line.startswith('[') or line.startswith('{') or line.startswith('}'):
+                continue
+            
+            try:
+                event = ChartSyncTrackEvent.from_chart_line(line)
+                events.append(event)
+            except ValueError:
+                continue  # Skip invalid lines
+        
+        return ChartSyncTrackSection(events=events)
+    
+    def _parse_notes_section(self, content: str, section_name: str) -> Optional[ChartNotesSection]:
         """Parse notes from a specific difficulty section."""
-        section_pattern = rf'\[{section_name}\]\s*\{{([^}}]+)\}}'
+        section_pattern = '\\[' + section_name + '\\]\\s*\\{([^}]+)\\}'
         section_match = re.search(section_pattern, content, re.DOTALL)
         
         if not section_match:
-            return []
+            return None
         
         section_content = section_match.group(1)
-        notes = []
+        lines = section_content.strip().split('\n')
+        events = []
         
-        # Parse note events (N events)
-        note_matches = re.findall(r'(\d+)\s*=\s*N\s*(\d+)\s*(\d+)', section_content)
-        for tick_str, fret_str, duration_str in note_matches:
-            tick = int(tick_str)
-            fret = int(fret_str)
-            duration = int(duration_str)
+        for line in lines:
+            line = line.strip()
+            if not line or line.startswith('[') or line.startswith('{') or line.startswith('}'):
+                continue
             
-            # Only include guitar frets (0-4 for colored frets, 7 for open)
-            if (0 <= fret <= 4) or fret == 7:
-                notes.append(Note(tick=tick, fret=fret, duration=duration))
+            try:
+                event = ChartNoteEvent.from_chart_line(line)
+                events.append(event)
+            except ValueError:
+                continue  # Skip invalid lines
         
-        # Sort notes by tick
-        notes.sort(key=lambda n: n.tick)
-        return notes
+        return ChartNotesSection(name=section_name, events=events)
     
-    def ticks_to_seconds(self, tick: int, metadata: ChartMetadata) -> float:
+    def ticks_to_seconds(self, tick: int, chart_file: ChartFile) -> float:
         """
         Convert tick position to time in seconds.
         
+        This follows the Clone Hero chart format specification:
+        seconds = (60 ÷ (beats / minute) * (Δticks / resolution)) + seconds_bpm
+        
+        Where:
+        - BPM events store BPM with 3 decimal places (e.g., 120000 = 120.000 BPM)
+        - Δticks = ticks_target - ticks_bpm
+        - Δbeat = Δticks / resolution
+        - Δseconds = (seconds / beat) * Δbeat
+        - seconds = Δseconds + seconds_bpm
+        
         Args:
             tick: Tick position
-            metadata: Chart metadata with BPM events
+            chart_file: ChartFile object with sync track data
             
         Returns:
             Time in seconds
         """
-        if not metadata.bpm_events:
+        bpm_events = chart_file.sync_track.get_bpm_events()
+        resolution = int(chart_file.song_info.metadata.get('resolution', 192))
+        offset = float(chart_file.song_info.metadata.get('offset', 0.0))
+        
+        if not bpm_events:
             # Default BPM if no events
             default_bpm = 120.0
-            return (tick / metadata.resolution) * (60.0 / default_bpm) + metadata.offset
+            return (60.0 / default_bpm) * (tick / resolution) + offset
         
-        # Find the BPM at this tick
-        current_bpm = metadata.bpm_events[0][1]  # Start with first BPM
-        time_seconds = metadata.offset
+        # Start with offset
+        time_seconds = offset
         last_tick = 0
         
-        for event_tick, bpm in metadata.bpm_events:
-            if event_tick > tick:
+        # Convert first BPM from BPM*1000 to BPM
+        current_bpm = bpm_events[0].value_1 / 1000.0
+        
+        for event in bpm_events:
+            if event.position > tick:
                 break
             
             # Add time from last event to this event
-            if event_tick > last_tick:
-                tick_duration = event_tick - last_tick
-                time_seconds += (tick_duration / metadata.resolution) * (60.0 / current_bpm)
+            if event.position > last_tick:
+                delta_ticks = event.position - last_tick
+                # Apply the formula: (60 / BPM) * (Δticks / resolution)
+                time_seconds += (60.0 / current_bpm) * (delta_ticks / resolution)
             
-            current_bpm = bpm
-            last_tick = event_tick
+            # Update current BPM for next iteration
+            current_bpm = event.value_1 / 1000.0
+            last_tick = event.position
         
         # Add remaining time from last BPM event to target tick
         if tick > last_tick:
-            remaining_ticks = tick - last_tick
-            time_seconds += (remaining_ticks / metadata.resolution) * (60.0 / current_bpm)
+            delta_ticks = tick - last_tick
+            time_seconds += (60.0 / current_bpm) * (delta_ticks / resolution)
         
         return time_seconds
     
-    def notes_to_dataframe(self, notes: List[Note], metadata: ChartMetadata) -> pd.DataFrame:
+    def seconds_to_ticks(self, time_seconds: float, chart_file: ChartFile) -> int:
+        """
+        Convert time in seconds to tick position.
+        
+        This follows the Clone Hero chart format specification:
+        ticks = (Δseconds ÷ (60 ÷ (beats / minute)) * resolution) + ticks_bpm
+        
+        Where:
+        - BPM events store BPM with 3 decimal places (e.g., 120000 = 120.000 BPM)
+        - Δseconds = seconds_target - seconds_bpm
+        - Δbeat = Δseconds ÷ (seconds / beat)
+        - Δticks = Δbeat * resolution
+        - ticks = Δticks + ticks_bpm
+        
+        Args:
+            time_seconds: Time in seconds
+            chart_file: ChartFile object with sync track data
+            
+        Returns:
+            Tick position
+        """
+        bpm_events = chart_file.sync_track.get_bpm_events()
+        resolution = int(chart_file.song_info.metadata.get('resolution', 192))
+        offset = float(chart_file.song_info.metadata.get('offset', 0.0))
+        
+        if not bpm_events:
+            # Default BPM if no events
+            default_bpm = 120.0
+            delta_seconds = time_seconds - offset
+            return int((delta_seconds / (60.0 / default_bpm)) * resolution)
+        
+        # Start with offset
+        current_time = offset
+        last_tick = 0
+        
+        # Convert first BPM from BPM*1000 to BPM
+        current_bpm = bpm_events[0].value_1 / 1000.0
+        
+        for event in bpm_events:
+            # Calculate time at this BPM event
+            if event.position > last_tick:
+                delta_ticks = event.position - last_tick
+                delta_time = (60.0 / current_bpm) * (delta_ticks / resolution)
+                current_time += delta_time
+            
+            # Check if target time is before this BPM event
+            if current_time >= time_seconds:
+                # Target time is in the previous BPM section
+                # Calculate how much time we need to go back
+                time_to_subtract = current_time - time_seconds
+                # Convert time back to ticks
+                ticks_to_subtract = int((time_to_subtract / (60.0 / current_bpm)) * resolution)
+                return event.position - ticks_to_subtract
+            
+            # Update current BPM for next iteration
+            current_bpm = event.value_1 / 1000.0
+            last_tick = event.position
+        
+        # Target time is after all BPM events
+        # Calculate remaining time from last BPM event
+        delta_seconds = time_seconds - current_time
+        delta_ticks = int((delta_seconds / (60.0 / current_bpm)) * resolution)
+        return last_tick + delta_ticks
+    
+    def notes_to_dataframe(self, notes_section: ChartNotesSection, chart_file: ChartFile) -> pd.DataFrame:
         """
         Convert notes to a pandas DataFrame with timing information.
         
         Args:
-            notes: List of Note objects
-            metadata: Chart metadata
+            notes_section: ChartNotesSection with note events
+            chart_file: ChartFile object with metadata
             
         Returns:
             DataFrame with columns: tick, time_seconds, fret, duration, duration_seconds
         """
+        notes = notes_section.get_notes()
+        
         if not notes:
             return pd.DataFrame(columns=['tick', 'time_seconds', 'fret', 'duration', 'duration_seconds'])
         
         data = []
         for note in notes:
-            time_seconds = self.ticks_to_seconds(note.tick, metadata)
+            time_seconds = self.ticks_to_seconds(note.position, chart_file)
             
             # Calculate duration in seconds
             duration_seconds = 0.0
-            if note.duration > 0:
-                end_tick = note.tick + note.duration
-                end_time = self.ticks_to_seconds(end_tick, metadata)
+            if note.length > 0:
+                end_tick = note.position + note.length
+                end_time = self.ticks_to_seconds(end_tick, chart_file)
                 duration_seconds = end_time - time_seconds
             
             data.append({
-                'tick': note.tick,
+                'tick': note.position,
                 'time_seconds': time_seconds,
-                'fret': note.fret,
-                'duration': note.duration,
+                'fret': note.type_value,
+                'duration': note.length,
                 'duration_seconds': duration_seconds
             })
         
@@ -236,8 +298,8 @@ class ChartFeatureExtractor:
         self.parser = ChartParser()
     
     def extract_chart_features(self, chart_path: Union[str, Path], 
-                             difficulty: str = 'expert',
-                             max_time: Optional[float] = None) -> Dict[str, np.ndarray]:
+                                     difficulty: str = 'expert',
+                                     max_time: Optional[float] = None) -> Dict[str, np.ndarray]:
         """
         Extract features from chart file.
         
@@ -250,18 +312,30 @@ class ChartFeatureExtractor:
             Dictionary of chart features
         """
         # Parse chart
-        metadata, notes_by_difficulty = self.parser.parse_chart_file(chart_path)
+        chart_file = self.parser.parse_chart_file(chart_path)
         
-        if difficulty not in notes_by_difficulty:
+        try:
+            notes_section = chart_file.get_notes_for_difficulty(difficulty)
+        except ValueError:
             # Try to find any available difficulty
-            if notes_by_difficulty:
-                difficulty = list(notes_by_difficulty.keys())[0]
-                print(f"Requested difficulty '{difficulty}' not found, using '{difficulty}'")
+            available_difficulties = []
+            if chart_file.expert_single:
+                available_difficulties.append('expert')
+            if chart_file.hard_single:
+                available_difficulties.append('hard')
+            if chart_file.medium_single:
+                available_difficulties.append('medium')
+            if chart_file.easy_single:
+                available_difficulties.append('easy')
+            
+            if available_difficulties:
+                difficulty = available_difficulties[0]
+                print(f"Requested difficulty not found, using '{difficulty}'")
+                notes_section = chart_file.get_notes_for_difficulty(difficulty)
             else:
                 raise ValueError(f"No notes found in chart file: {chart_path}")
         
-        notes = notes_by_difficulty[difficulty]
-        notes_df = self.parser.notes_to_dataframe(notes, metadata)
+        notes_df = self.parser.notes_to_dataframe(notes_section, chart_file)
         
         if notes_df.empty:
             raise ValueError(f"No notes found for difficulty '{difficulty}' in {chart_path}")

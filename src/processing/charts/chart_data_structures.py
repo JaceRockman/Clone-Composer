@@ -7,7 +7,7 @@ that will be used throughout the pipeline. These structures ensure consistency
 and make the pipeline more robust.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import List, Dict, Optional, Union
 from enum import Enum
 
@@ -43,7 +43,7 @@ class NoteType(Enum):
 @dataclass
 class ChartSongInfo:
     """Song info section of a Clone Hero chart file."""
-    metadata: Dict[str, str] = {
+    metadata: Dict[str, str] = field(default_factory=lambda: {
         "name": "",
         "artist": "",
         "charter": "",
@@ -53,19 +53,19 @@ class ChartSongInfo:
         "resolution": "",
         "difficulty": "",
         "musicStream": ""
-    }
-    
+    })
+
     def to_chart_line(self) -> str:
         """Convert to Clone Hero chart file line format."""
         lines = []
-        
+
         # Add non-empty fields only
         for key, value in self.metadata.items():
             if value:  # Only include non-empty values
                 lines.append(f"  {key} = {value}")
-        
+
         return "\n".join(lines)
-    
+
     @classmethod
     def from_chart_line(cls, line: str) -> Dict[str, str]:
         """Parse a single chart line and return field name and value."""
@@ -73,10 +73,10 @@ class ChartSongInfo:
         parts = line.strip().split('=')
         if len(parts) != 2:
             raise ValueError(f"Invalid chart line format: {line}")
-        
+
         key = parts[0].strip()
         value = parts[1].strip()
-        
+
         return {key: value}
     
     @classmethod
@@ -212,7 +212,7 @@ class ChartNoteEvent:
 class ChartNotesSection:
     """A notes section of a Clone Hero chart file."""
     name: str
-    events: List[ChartNoteEvent]
+    events: List[ChartNoteEvent] = field(default_factory=list)
     
     def add_event(self, event: ChartNoteEvent):
         """Add an event to this section."""
@@ -283,7 +283,7 @@ class ChartSyncTrackEvent:
     @classmethod
     def from_chart_line(cls, line: str) -> 'ChartSyncTrackEvent':
         """Create ChartSyncTrackEvent from a chart file line."""
-        # Parse line like "  192 = B 120 4"
+        # Parse line like "  192 = B 120000" or "  960 = TS 4 4"
         parts = line.strip().split('=')
         if len(parts) != 2:
             raise ValueError(f"Invalid chart line format: {line}")
@@ -292,12 +292,14 @@ class ChartSyncTrackEvent:
         event_part = parts[1].strip()
         event_parts = event_part.split()
         
-        if len(event_parts) < 2 or len(event_parts) > 3:
+        if len(event_parts) < 2:
             raise ValueError(f"Invalid event format: {event_part}")
         
         track_code_str = event_parts[0]
         value_1 = int(event_parts[1])
-        value_2 = int(event_parts[2])
+        
+        # Handle optional value_2 (default to 0 if not present)
+        value_2 = int(event_parts[2]) if len(event_parts) > 2 else 0
         
         # Convert track code string to enum using reverse lookup
         try:
@@ -316,7 +318,7 @@ class ChartSyncTrackEvent:
 @dataclass
 class ChartSyncTrackSection:
     """A sync track section of a Clone Hero chart file."""
-    events: List[ChartSyncTrackEvent]
+    events: List[ChartSyncTrackEvent] = field(default_factory=list)
     
     def add_event(self, event: ChartSyncTrackEvent):
         """Add an event to this section."""

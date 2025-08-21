@@ -167,41 +167,108 @@ class NoteSequenceChartGenerator:
     
     def _generate_notes_from_audio_features(self, 
                                           audio_features: Dict[str, np.ndarray],
-                                          bpm: float = 120.0,
-                                          sequence_length: int = 100) -> List[Tuple[int, int, int]]:
-        """Generate notes from audio features using the model."""
+                                          bpm: float = 120.0) -> List[Tuple[int, int, int]]:
+        """
+        Generate note events from audio features using model predictions.
         
+        Args:
+            audio_features: Audio features dictionary
+            bpm: Beats per minute for tick conversion
+            
+        Returns:
+            List of (tick_position, fret, duration) tuples
+        """
         # Prepare audio features for model
-        model_input = self._prepare_audio_features_for_model(audio_features, sequence_length)
+        model_input = self._prepare_audio_features_for_model(audio_features)
         
-        # Get duration
-        duration = audio_features.get('duration', 60.0)
-        time_steps = np.linspace(0, duration, sequence_length)
+        # Get model predictions
+        with torch.no_grad():
+            predictions = self.model(model_input)
         
-        # Generate notes using pure LLM predictions
-        notes = self.model.generate_notes(
-            audio_features=model_input,
-            time_steps=time_steps,
-            bpm=bpm,
+        # Convert predictions to note events
+        notes = self._predictions_to_notes(
+            predictions, audio_features, bpm,
             note_threshold=0.5,
             fret_threshold=0.3
         )
         
         return notes
     
+    def _predictions_to_notes(self, predictions: Dict[str, torch.Tensor], 
+                            audio_features: Dict[str, np.ndarray],
+                            bpm: float = 120.0,
+                            note_threshold: float = 0.5,
+                            fret_threshold: float = 0.3) -> List[Tuple[int, int, int]]:
+        """
+        Convert model predictions to note events.
+        
+        Args:
+            predictions: Model predictions dictionary
+            audio_features: Audio features dictionary
+            bpm: Beats per minute for tick conversion
+            note_threshold: Threshold for note detection
+            fret_threshold: Threshold for fret detection
+            
+        Returns:
+            List of (tick_position, fret, duration) tuples
+        """
+        notes = []
+        
+        # Get onset times from audio features
+        onset_times = audio_features.get('chart_features', {}).get('onset_times', [])
+        if not onset_times:
+            return notes
+        
+        # Get predictions
+        has_note = predictions['has_note'].squeeze(0).cpu().numpy()  # (seq_len,)
+        fret_selection = predictions['fret_selection'].squeeze(0).cpu().numpy()  # (seq_len, 6)
+        duration = predictions['duration'].squeeze(0).cpu().numpy()  # (seq_len,)
+        
+        # Convert onset times to ticks
+        ticks_per_beat = 192  # Standard Clone Hero resolution
+        
+        for i, onset_time in enumerate(onset_times):
+            if i >= len(has_note):
+                break
+                
+            # Check if there's a note at this onset
+            if has_note[i] > note_threshold:
+                # Find which fret is selected
+                fret_probs = fret_selection[i]
+                selected_fret = np.argmax(fret_probs)
+                
+                # Only create note if fret probability is above threshold
+                if fret_probs[selected_fret] > fret_threshold:
+                    # Convert time to ticks
+                    beats = onset_time * bpm / 60.0
+                    tick_position = int(beats * ticks_per_beat)
+                    
+                    # Get note duration
+                    note_duration = duration[i] * 2.0  # Scale from 0-1 to 0-2 seconds
+                    duration_beats = note_duration * bpm / 60.0
+                    duration_ticks = int(duration_beats * ticks_per_beat)
+                    
+                    # Map fret selection to actual fret values
+                    if selected_fret == 5:  # Open string
+                        fret_value = 7
+                    else:
+                        fret_value = selected_fret
+                    
+                    notes.append((tick_position, fret_value, duration_ticks))
+        
+        return notes
+    
     def _prepare_audio_features_for_model(self, 
-                                        audio_features: Dict[str, np.ndarray],
-                                        sequence_length: int) -> torch.Tensor:
-        """Prepare audio features for model input using optimized chart-relevant features."""
+                                        audio_features: Dict[str, np.ndarray]) -> torch.Tensor:
+        """Prepare audio features for model input using onset-based features."""
         
-        # Use the new optimized feature matrix generation
-        from src.audio_processing.feature_extractor import AudioFeatureExtractor
-        extractor = AudioFeatureExtractor()
+        # Use the feature preprocessor to create the feature matrix
+        from src.processing.audio.feature_preprocessor import FeaturePreprocessor
         
-        # Generate the optimized feature matrix
-        feature_matrix = extractor.get_feature_matrix_for_model(
-            audio_features, sequence_length=sequence_length
-        )
+        preprocessor = FeaturePreprocessor()
+        processed = preprocessor.preprocess_features(audio_features)
+        
+        feature_matrix = processed['feature_matrix']
         
         # Convert to tensor and add batch dimension
         model_input = torch.FloatTensor(feature_matrix).unsqueeze(0).to(self.device)

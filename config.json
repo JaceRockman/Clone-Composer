@@ -1,6 +1,6 @@
 {
     "model_config": {
-        "audio_input_dim": 512,
+        "audio_input_dim": 28,
         "chart_output_dim": 12,
         "hidden_dim": 256,
         "num_encoder_layers": 4,
@@ -13,7 +13,6 @@
         "batch_size": 16,
         "learning_rate": 1e-4,
         "weight_decay": 1e-5,
-        "sequence_length": 100,
         "test_size": 0.2,
         "validate_every": 1,
         "save_every": 5,
