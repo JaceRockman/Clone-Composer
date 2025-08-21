@@ -62,10 +62,10 @@ class FeaturePreprocessor:
             return self._empty_result()
         
         # Calculate durations
-        durations = self._calculate_durations(onset_frames, chart_features)
+        durations_in_frames, durations_in_time = self._calculate_durations(chart_features)
         
         # Extract pitch information based on method
-        pitch_features = self._extract_pitch_features(chart_features)
+        pitch_features = self._extract_pitch_features(chart_features, durations_in_frames)
         
         # Extract voiced information
         voiced_features = self._extract_voiced_features(chart_features)
@@ -76,8 +76,8 @@ class FeaturePreprocessor:
         
         # Create feature matrix
         feature_matrix = self._create_feature_matrix(
-            onset_times, onset_strength, durations, pitch_features, 
-            voiced_features, mfcc_features, rms_features
+            onset_times, onset_strength, durations_in_time, pitch_features, 
+            voiced_features, mfcc_features, rms_features, onset_frames
         )
         
         # Create metadata
@@ -91,12 +91,45 @@ class FeaturePreprocessor:
         return {
             'feature_matrix': feature_matrix,
             'onset_times': onset_times,
-            'durations': durations,
+            'durations': durations_in_time,
             'metadata': metadata
         }
 
-    def _calculate_durations(self, onset_frames: np.ndarray,
-                                    chart_features: Dict[str, np.ndarray]) -> np.ndarray:
+    def _get_feature_segments_by_onset_frames(self, onset_frames: np.ndarray, feature_data: np.ndarray) -> np.ndarray:
+        """
+        Get the segments of feature data for each onset frame.
+        """
+        feature_segments = []
+        for i in range(len(onset_frames) - 1):
+            onset_frame = onset_frames[i]
+            last_onset = i == len(onset_frames) - 1
+            if last_onset:
+                segment = feature_data[onset_frame:]
+            else:
+                next_onset_frame = onset_frames[i + 1]
+                segment = feature_data[onset_frame:next_onset_frame]
+            feature_segments.append(segment)
+        return np.array(feature_segments)
+
+    def _extract_feature_by_duration(self, feature_data: np.ndarray, onset_frames: np.ndarray, frame_durations: np.ndarray) -> np.ndarray:
+        """
+        Extract features by duration.
+        """
+        
+        feature_segments = []
+        for i in range(len(onset_frames) - 1):
+            feature_segment = feature_data[onset_frames[i]:onset_frames[i] + frame_durations[i]]
+            feature_segments.append(feature_segment)
+            
+        return np.array(feature_segments)
+
+    def _frame_to_time(self, frame: int, hop_length: int, sample_rate: int) -> float:
+        """
+        Convert a frame index to a time in seconds.
+        """
+        return frame * hop_length / sample_rate
+
+    def _calculate_durations(self, chart_features: Dict[str, np.ndarray]) -> np.ndarray:
         """
         Calculate durations based on RMS energy dropoff.
         
@@ -121,29 +154,30 @@ class FeaturePreprocessor:
         if len(rms_data) == 0:
             raise ValueError("RMS energy data not found in chart_features or is empty")
         
+        onset_frames = chart_features['onset_frames']
+        
         # Get audio parameters for time conversion
         hop_length = chart_features['n_frames']
         sample_rate = chart_features['sample_rate']
 
-        durations = []
+        durations_in_frames = []
+        durations_in_time = []
+        rms_segments = self._get_feature_segments_by_onset_frames(onset_frames, rms_data)
         
         # Process each onset (except the last one)
         for i in range(len(onset_frames) - 1):
-            onset_frame = onset_frames[i]
-            if i == len(onset_frames) - 1:
-                segment_rms = rms_data[onset_frame:]
-            else:
-                next_onset_frame = onset_frames[i + 1]
-                segment_rms = rms_data[onset_frame:next_onset_frame]
             
             # Find the most significant dropoff point
-            dropoff_frame = self._find_significant_dropoff_frames(segment_rms, onset_frame)
-            time_duration = (dropoff_frame + onset_frame) * hop_length / sample_rate
-            durations.append(time_duration)
+            dropoff_frame = self._find_significant_dropoff_frame(rms_segments[i])
+            frame_duration = dropoff_frame - onset_frames[i]
+            time_duration = self._frame_to_time(frame_duration, hop_length, sample_rate)
+            
+            durations_in_frames.append(frame_duration)
+            durations_in_time.append(time_duration)
         
-        return np.array(durations)
+        return np.array(durations_in_frames), np.array(durations_in_time)
     
-    def _find_significant_dropoff_frames(self, segment_rms: np.ndarray, onset_frame: int) -> int:
+    def _find_significant_dropoff_frame(self, segment_rms: np.ndarray, onset_frame: int) -> int:
         """
         Find where the signal drops to noise level by looking backwards from the end.
         
@@ -152,7 +186,7 @@ class FeaturePreprocessor:
             onset_frame: The onset frame (for reference)
             
         Returns:
-            The dropoff frame offset from onset_frame
+            The frame index of the dropoff point
         """
         if len(segment_rms) == 0:
             return 1  # Minimum duration fallback (1 frame)
@@ -174,12 +208,12 @@ class FeaturePreprocessor:
         # Find where the signal drops to noise level
         for i in range(len(segment_rms) - 1, -1, -1):
             if segment_rms[i] > threshold:
-                return i + 1
+                return onset_frame + i
         
-        # If no clear dropoff found, use minimum duration
-        return max(1, len(segment_rms))
+        # If no clear dropoff found, use full duration
+        return onset_frame + len(segment_rms)
 
-    def _extract_pitch_features(self, chart_features: Dict[str, np.ndarray]) -> np.ndarray:
+    def _extract_pitch_features(self, chart_features: Dict[str, np.ndarray], frame_durations: np.ndarray) -> np.ndarray:
         """
         Extract pitch features based on the selected method.
         
@@ -190,85 +224,60 @@ class FeaturePreprocessor:
             Array of pitch features for each onset
         """
         if self.pitch_method == 'f0':
-            return self._extract_f0_features(chart_features)
+            return self._extract_f0_features(chart_features, frame_durations)
         elif self.pitch_method == 'chroma':
-            return self._extract_chroma_features(chart_features)
+            return self._extract_chroma_features(chart_features, frame_durations)
         elif self.pitch_method == 'pitch_classes':
-            return self._extract_pitch_class_features(chart_features)
+            return self._extract_pitch_class_features(chart_features, frame_durations)
         elif self.pitch_method == 'midi_notes':
-            return self._extract_midi_features(chart_features)
+            return self._extract_midi_features(chart_features, frame_durations)
         else:
             raise ValueError(f"Unknown pitch method: {self.pitch_method}")
     
-    def _extract_f0_features(self, chart_features: Dict[str, np.ndarray]) -> np.ndarray:
+    def _extract_f0_features(self, chart_features: Dict[str, np.ndarray], frame_durations: np.ndarray) -> np.ndarray:
         """Extract F0-based pitch features."""
         f0 = chart_features.get('f0', [])
-        if len(f0) == 0:
-            return np.zeros(len(chart_features['onset_times']))
-        
-        # Interpolate F0 values to onset times
-        onset_times = chart_features['onset_times']
-        f0_times = np.arange(len(f0)) * 256 / 48000  # Convert frames to time
-        
-        # Interpolate F0 to onset times
-        f0_at_onsets = np.interp(onset_times, f0_times, f0)
-        
-        # Convert to MIDI note numbers for easier processing
-        midi_notes = 12 * np.log2(f0_at_onsets / 440.0) + 69
-        midi_notes = np.clip(midi_notes, 0, 127)  # Valid MIDI range
-        
-        return midi_notes
+        onset_frames = chart_features['onset_frames']
+
+        f0_segments = self._extract_feature_by_duration(f0, onset_frames, frame_durations)
+        f0_mean_values = np.mean(f0_segments, axis=1)
+
+        return f0_mean_values
     
-    def _extract_chroma_features(self, chart_features: Dict[str, np.ndarray]) -> np.ndarray:
+    def _extract_chroma_features(self, chart_features: Dict[str, np.ndarray], frame_durations: np.ndarray) -> np.ndarray:
         """Extract chroma-based pitch features."""
-        chroma = chart_features.get('chroma', [])
-        if len(chroma) == 0:
-            return np.zeros(len(chart_features['onset_times']))
+        chroma = chart_features['chroma']
+        onset_frames = chart_features['onset_frames']
         
-        # Interpolate chroma to onset times
-        onset_times = chart_features['onset_times']
-        chroma_times = np.arange(chroma.shape[1]) * 256 / 48000
-        
-        # For each onset, get the dominant chroma
-        dominant_chroma = []
-        for onset_time in onset_times:
-            # Find closest frame
-            frame_idx = int(onset_time * 48000 / 256)
-            frame_idx = np.clip(frame_idx, 0, chroma.shape[1] - 1)
-            
-            # Get dominant chroma bin
-            chroma_frame = chroma[:, frame_idx]
-            dominant_idx = np.argmax(chroma_frame)
-            dominant_chroma.append(dominant_idx)
-        
-        return np.array(dominant_chroma)
+        chroma_segments = self._extract_feature_by_duration(chroma, onset_frames, frame_durations)
+        chroma_mean_values = np.mean(chroma_segments, axis=1)
+
+        return chroma_mean_values
     
-    def _extract_pitch_class_features(self, chart_features: Dict[str, np.ndarray]) -> np.ndarray:
+    def _extract_pitch_class_features(self, chart_features: Dict[str, np.ndarray], frame_durations: np.ndarray) -> np.ndarray:
         """Extract pitch class features."""
-        pitch_classes = chart_features.get('pitch_classes', [])
-        if len(pitch_classes) == 0:
-            return np.zeros(len(chart_features['onset_times']))
+        pitch_classes = chart_features['pitch_classes']
+        onset_frames = chart_features['onset_frames']
         
-        # Interpolate to onset times
-        onset_times = chart_features['onset_times']
-        pitch_times = np.arange(len(pitch_classes)) * 256 / 48000
+        # Get pitch class duration segments for each onset
+        pitch_class_segments = self._extract_feature_by_duration(pitch_classes, onset_frames, frame_durations)
         
-        pitch_at_onsets = np.interp(onset_times, pitch_times, pitch_classes)
-        return pitch_at_onsets
+        # Condense segments into mean values using np.mean
+        condensed_pitch_classes = [np.mean(segment, axis=0) for segment in pitch_class_segments]
+        
+        return np.array(condensed_pitch_classes)
     
-    def _extract_midi_features(self, chart_features: Dict[str, np.ndarray]) -> np.ndarray:
+    def _extract_midi_features(self, chart_features: Dict[str, np.ndarray], frame_durations: np.ndarray) -> np.ndarray:
         """Extract MIDI note features."""
-        midi_notes = chart_features.get('midi_notes', [])
-        if len(midi_notes) == 0:
-            return np.zeros(len(chart_features['onset_times']))
+        midi_notes = chart_features['midi_notes']
+        onset_frames = chart_features['onset_frames']
         
-        # Interpolate to onset times
-        onset_times = chart_features['onset_times']
-        midi_times = np.arange(len(midi_notes)) * 256 / 48000
+        # Get MIDI note segments for each onset
+        midi_segments = self._extract_feature_by_duration(midi_notes, onset_frames, frame_durations)
+        midi_mean_values = np.mean(midi_segments, axis=1)
         
-        midi_at_onsets = np.interp(onset_times, midi_times, midi_notes)
-        return np.clip(midi_at_onsets, 0, 127)
-    
+        return np.array(midi_mean_values)
+
     def _extract_voiced_features(self, chart_features: Dict[str, np.ndarray]) -> np.ndarray:
         """
         Extract voiced/unvoiced features based on the selected method.
@@ -284,53 +293,62 @@ class FeaturePreprocessor:
         else:  # voiced_flags
             voiced_data = chart_features.get('voiced_flags', [])
         
-        if len(voiced_data) == 0:
-            return np.zeros(len(chart_features['onset_times']))
+        onset_frames = chart_features.get('onset_frames', [])
         
-        # Interpolate to onset times
-        onset_times = chart_features['onset_times']
-        voiced_times = np.arange(len(voiced_data)) * 256 / 48000
+        if len(voiced_data) == 0 or len(onset_frames) == 0:
+            return np.zeros(len(onset_frames))
         
-        voiced_at_onsets = np.interp(onset_times, voiced_times, voiced_data)
-        return voiced_at_onsets
+        # Get voiced values at onset frames
+        voiced_at_onsets = []
+        for frame_idx in onset_frames:
+            if frame_idx < len(voiced_data):
+                voiced_at_onsets.append(voiced_data[frame_idx])
+            else:
+                voiced_at_onsets.append(0.0)  # Fallback for out-of-bounds frames
+        
+        return np.array(voiced_at_onsets)
     
     def _extract_mfcc_features(self, chart_features: Dict[str, np.ndarray]) -> np.ndarray:
         """Extract MFCC features for harmonics."""
         mfcc = chart_features.get('mfcc', [])
-        if len(mfcc) == 0:
-            return np.zeros((len(chart_features['onset_times']), 13))  # Default 13 MFCCs
+        onset_frames = chart_features.get('onset_frames', [])
         
-        # Interpolate MFCC to onset times
-        onset_times = chart_features['onset_times']
-        mfcc_times = np.arange(mfcc.shape[1]) * 256 / 48000
+        if len(mfcc) == 0 or len(onset_frames) == 0:
+            return np.zeros((len(onset_frames), 13))  # Default 13 MFCCs
         
+        # Get MFCC values at onset frames
         mfcc_at_onsets = []
-        for onset_time in onset_times:
-            # Find closest frame
-            frame_idx = int(onset_time * 48000 / 256)
-            frame_idx = np.clip(frame_idx, 0, mfcc.shape[1] - 1)
-            
-            mfcc_at_onsets.append(mfcc[:, frame_idx])
+        for frame_idx in onset_frames:
+            if frame_idx < mfcc.shape[1]:
+                mfcc_at_onsets.append(mfcc[:, frame_idx])
+            else:
+                # Fallback for out-of-bounds frames - use zeros
+                mfcc_at_onsets.append(np.zeros(mfcc.shape[0]))
         
         return np.array(mfcc_at_onsets)
     
     def _extract_rms_features(self, chart_features: Dict[str, np.ndarray]) -> np.ndarray:
         """Extract RMS energy features."""
         rms_energy = chart_features.get('rms_energy', [])
-        if len(rms_energy) == 0:
-            return np.zeros(len(chart_features['onset_times']))
+        onset_frames = chart_features.get('onset_frames', [])
         
-        # Interpolate to onset times
-        onset_times = chart_features['onset_times']
-        rms_times = np.arange(len(rms_energy)) * 256 / 48000
+        if len(rms_energy) == 0 or len(onset_frames) == 0:
+            return np.zeros(len(onset_frames))
         
-        rms_at_onsets = np.interp(onset_times, rms_times, rms_energy)
-        return rms_at_onsets
+        # Get RMS values at onset frames
+        rms_at_onsets = []
+        for frame_idx in onset_frames:
+            if frame_idx < len(rms_energy):
+                rms_at_onsets.append(rms_energy[frame_idx])
+            else:
+                rms_at_onsets.append(0.0)  # Fallback for out-of-bounds frames
+        
+        return np.array(rms_at_onsets)
     
     def _create_feature_matrix(self, onset_times: np.ndarray, onset_strength: np.ndarray,
-                             durations: np.ndarray, pitch_features: np.ndarray,
-                             voiced_features: np.ndarray, mfcc_features: np.ndarray,
-                             rms_features: np.ndarray) -> np.ndarray:
+                              durations: np.ndarray, pitch_features: np.ndarray,
+                              voiced_features: np.ndarray, mfcc_features: np.ndarray,
+                              rms_features: np.ndarray, onset_frames: np.ndarray) -> np.ndarray:
         """
         Create the final feature matrix.
         
@@ -342,15 +360,22 @@ class FeaturePreprocessor:
             voiced_features: Voiced/unvoiced features
             mfcc_features: MFCC features
             rms_features: RMS energy features
+            onset_frames: Onset frame indices
             
         Returns:
             Feature matrix with shape (n_onsets, n_features)
         """
         n_onsets = len(onset_times)
         
-        # Interpolate onset strength to onset times
-        onset_strength_times = np.arange(len(onset_strength)) * 256 / 48000
-        onset_strength_at_onsets = np.interp(onset_times, onset_strength_times, onset_strength)
+        # Get onset strength values at onset frames
+        onset_strength_at_onsets = []
+        for frame_idx in onset_frames:
+            if frame_idx < len(onset_strength):
+                onset_strength_at_onsets.append(onset_strength[frame_idx])
+            else:
+                onset_strength_at_onsets.append(0.0)  # Fallback for out-of-bounds frames
+        
+        onset_strength_at_onsets = np.array(onset_strength_at_onsets)
         
         # Create feature matrix
         features = []
