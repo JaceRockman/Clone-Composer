@@ -10,7 +10,7 @@ from typing import Dict, List, Tuple, Optional
 from dataclasses import dataclass
 import pickle
 
-from .chart_parser import ChartParser
+from .chart_feature_extractor import ChartFeatureExtractor
 from .chart_data_structures import ChartNoteEvent, NoteCode
 
 
@@ -34,7 +34,7 @@ class NoteSequenceProcessor:
             time_resolution: Time resolution in seconds for sequence steps
         """
         self.time_resolution = time_resolution
-        self.chart_parser = ChartParser()
+        self.chart_parser = ChartFeatureExtractor()
     
     def chart_to_note_sequence(self, chart_path: Path, max_duration: Optional[float] = None) -> List[NoteEvent]:
         """

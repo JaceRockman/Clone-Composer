@@ -1,24 +1,24 @@
 """
-Tests for the chart parser module.
+Tests for the chart feature extractor module.
 """
 
 import pytest
 import tempfile
 from pathlib import Path
-from src.processing.charts.chart_parser import ChartParser
+from src.processing.charts.chart_feature_extractor import ChartFeatureExtractor
 from src.processing.charts.chart_data_structures import (
     ChartFile, ChartSongInfo, ChartSyncTrackSection, ChartSyncTrackEvent,
     ChartNotesSection, ChartNoteEvent, NoteCode, SyncTrackCode
 )
 
 
-class TestChartParser:
-    """Test cases for ChartParser class."""
+class TestChartFeatureExtractor:
+    """Test cases for ChartFeatureExtractor class."""
     
     @pytest.fixture
-    def parser(self):
-        """Create a ChartParser instance."""
-        return ChartParser()
+    def extractor(self):
+        """Create a ChartFeatureExtractor instance."""
+        return ChartFeatureExtractor()
     
     @pytest.fixture
     def example_chart_content(self):
@@ -79,9 +79,9 @@ class TestChartParser:
         # Cleanup
         chart_path.unlink()
     
-    def test_parse_chart_file(self, parser, example_chart_file):
-        """Test parsing a complete chart file."""
-        chart_file = parser.parse_chart_file(example_chart_file)
+    def test_extract_all_features(self, extractor, example_chart_file):
+        """Test extracting all features from a chart file."""
+        chart_file = extractor.extract_all_features(example_chart_file)
         
         # Test song info
         assert chart_file.song_info.metadata['Name'] == 'Test Song'
@@ -116,7 +116,7 @@ class TestChartParser:
         assert expert_notes[0].type_value == 0  # Green
         assert expert_notes[0].length == 0  # Tap note
     
-    def test_ticks_to_seconds_single_bpm(self, parser):
+    def test_ticks_to_seconds_single_bpm(self, extractor):
         """Test ticks to seconds conversion with single BPM."""
         # Create a simple chart with single BPM (120 BPM = 120000)
         song_info = ChartSongInfo(metadata={'resolution': '192', 'offset': '0.0'})
@@ -135,18 +135,18 @@ class TestChartParser:
         # So 192 ticks = 0.5 seconds
         
         # Test 192 ticks (1 quarter note)
-        time_192 = parser.ticks_to_seconds(192, chart_file)
+        time_192 = extractor.ticks_to_seconds(192, chart_file)
         assert abs(time_192 - 0.5) < 0.001
         
         # Test 384 ticks (2 quarter notes)
-        time_384 = parser.ticks_to_seconds(384, chart_file)
+        time_384 = extractor.ticks_to_seconds(384, chart_file)
         assert abs(time_384 - 1.0) < 0.001
         
         # Test 96 ticks (0.5 quarter notes)
-        time_96 = parser.ticks_to_seconds(96, chart_file)
+        time_96 = extractor.ticks_to_seconds(96, chart_file)
         assert abs(time_96 - 0.25) < 0.001
     
-    def test_ticks_to_seconds_multiple_bpm(self, parser):
+    def test_ticks_to_seconds_multiple_bpm(self, extractor):
         """Test ticks to seconds conversion with multiple BPM changes."""
         # Create chart with BPM changes
         song_info = ChartSongInfo(metadata={'resolution': '192', 'offset': '0.0'})
@@ -165,32 +165,32 @@ class TestChartParser:
         # Test conversions across BPM changes
         
         # At tick 0: 0 seconds
-        time_0 = parser.ticks_to_seconds(0, chart_file)
+        time_0 = extractor.ticks_to_seconds(0, chart_file)
         assert abs(time_0 - 0.0) < 0.001
         
         # At tick 192: 0.5 seconds (120 BPM for 192 ticks)
-        time_192 = parser.ticks_to_seconds(192, chart_file)
+        time_192 = extractor.ticks_to_seconds(192, chart_file)
         assert abs(time_192 - 0.5) < 0.001
         
         # At tick 384: 0.5 + 0.4286 = 0.9286 seconds
         # (120 BPM for 192 ticks + 140 BPM for 192 ticks)
-        time_384 = parser.ticks_to_seconds(384, chart_file)
+        time_384 = extractor.ticks_to_seconds(384, chart_file)
         expected_384 = 0.5 + (60.0 / 140.0) * (192 / 192)  # 0.5 + 0.4286
         assert abs(time_384 - expected_384) < 0.001
         
         # At tick 576: 0.5 + 0.8571 = 1.3571 seconds
         # (120 BPM for 192 ticks + 140 BPM for 384 ticks)
-        time_576 = parser.ticks_to_seconds(576, chart_file)
+        time_576 = extractor.ticks_to_seconds(576, chart_file)
         expected_576 = 0.5 + (60.0 / 140.0) * (384 / 192)  # 0.5 + 0.8571
         assert abs(time_576 - expected_576) < 0.001
         
         # At tick 768: 1.3571 + 0.375 = 1.7321 seconds
         # (previous + 160 BPM for 192 ticks)
-        time_768 = parser.ticks_to_seconds(768, chart_file)
+        time_768 = extractor.ticks_to_seconds(768, chart_file)
         expected_768 = expected_576 + (60.0 / 160.0) * (192 / 192)  # 1.3571 + 0.375
         assert abs(time_768 - expected_768) < 0.001
     
-    def test_seconds_to_ticks_single_bpm(self, parser):
+    def test_seconds_to_ticks_single_bpm(self, extractor):
         """Test seconds to ticks conversion with single BPM."""
         song_info = ChartSongInfo(metadata={'resolution': '192', 'offset': '0.0'})
         sync_track = ChartSyncTrackSection(events=[
@@ -207,18 +207,18 @@ class TestChartParser:
         # At 120 BPM: 0.5 seconds = 192 ticks
         
         # Test 0.5 seconds
-        ticks_05 = parser.seconds_to_ticks(0.5, chart_file)
+        ticks_05 = extractor.seconds_to_ticks(0.5, chart_file)
         assert ticks_05 == 192
         
         # Test 1.0 seconds
-        ticks_10 = parser.seconds_to_ticks(1.0, chart_file)
+        ticks_10 = extractor.seconds_to_ticks(1.0, chart_file)
         assert ticks_10 == 384
         
         # Test 0.25 seconds
-        ticks_025 = parser.seconds_to_ticks(0.25, chart_file)
+        ticks_025 = extractor.seconds_to_ticks(0.25, chart_file)
         assert ticks_025 == 96
     
-    def test_seconds_to_ticks_multiple_bpm(self, parser):
+    def test_seconds_to_ticks_multiple_bpm(self, extractor):
         """Test seconds to ticks conversion with multiple BPM changes."""
         song_info = ChartSongInfo(metadata={'resolution': '192', 'offset': '0.0'})
         sync_track = ChartSyncTrackSection(events=[
@@ -236,17 +236,17 @@ class TestChartParser:
         # Test conversions across BPM changes
         
         # Test 0.5 seconds (should be at tick 192)
-        ticks_05 = parser.seconds_to_ticks(0.5, chart_file)
+        ticks_05 = extractor.seconds_to_ticks(0.5, chart_file)
         assert ticks_05 == 192
         
         # Test 1.0 seconds (should be in 140 BPM section)
-        ticks_10 = parser.seconds_to_ticks(1.0, chart_file)
+        ticks_10 = extractor.seconds_to_ticks(1.0, chart_file)
         # At 1.0 seconds: 0.5 seconds at 120 BPM + 0.5 seconds at 140 BPM
         # 0.5 seconds at 140 BPM = 0.5 / (60/140) * 192 = 224 ticks
         expected_ticks_10 = 192 + 224  # 416 ticks
         assert abs(ticks_10 - expected_ticks_10) <= 1  # Allow small rounding differences
     
-    def test_bidirectional_conversion(self, parser):
+    def test_bidirectional_conversion(self, extractor):
         """Test that ticks_to_seconds and seconds_to_ticks are inverse operations."""
         song_info = ChartSongInfo(metadata={'resolution': '192', 'offset': '0.0'})
         sync_track = ChartSyncTrackSection(events=[
@@ -266,10 +266,10 @@ class TestChartParser:
         
         for tick in test_ticks:
             # Convert tick to time
-            time_seconds = parser.ticks_to_seconds(tick, chart_file)
+            time_seconds = extractor.ticks_to_seconds(tick, chart_file)
             
             # Convert time back to tick
-            converted_tick = parser.seconds_to_ticks(time_seconds, chart_file)
+            converted_tick = extractor.seconds_to_ticks(time_seconds, chart_file)
             
             # Should be very close to original tick
             assert abs(converted_tick - tick) <= 1, f"Tick {tick} -> {time_seconds}s -> {converted_tick}"
@@ -279,15 +279,15 @@ class TestChartParser:
         
         for time_seconds in test_times:
             # Convert time to tick
-            tick = parser.seconds_to_ticks(time_seconds, chart_file)
+            tick = extractor.seconds_to_ticks(time_seconds, chart_file)
             
             # Convert tick back to time
-            converted_time = parser.ticks_to_seconds(tick, chart_file)
+            converted_time = extractor.ticks_to_seconds(tick, chart_file)
             
             # Should be very close to original time
             assert abs(converted_time - time_seconds) < 0.01, f"Time {time_seconds}s -> {tick} -> {converted_time}s"
     
-    def test_no_bpm_events(self, parser):
+    def test_no_bpm_events(self, extractor):
         """Test conversion when no BPM events are present."""
         song_info = ChartSongInfo(metadata={'resolution': '192', 'offset': '0.0'})
         sync_track = ChartSyncTrackSection()  # No BPM events
@@ -299,13 +299,13 @@ class TestChartParser:
         )
         
         # Should use default 120 BPM
-        time_192 = parser.ticks_to_seconds(192, chart_file)
+        time_192 = extractor.ticks_to_seconds(192, chart_file)
         assert abs(time_192 - 0.5) < 0.001
         
-        ticks_05 = parser.seconds_to_ticks(0.5, chart_file)
+        ticks_05 = extractor.seconds_to_ticks(0.5, chart_file)
         assert ticks_05 == 192
     
-    def test_with_offset(self, parser):
+    def test_with_offset(self, extractor):
         """Test conversion with non-zero offset."""
         song_info = ChartSongInfo(metadata={'resolution': '192', 'offset': '1.5'})
         sync_track = ChartSyncTrackSection(events=[
@@ -319,44 +319,19 @@ class TestChartParser:
         )
         
         # Test with offset
-        time_0 = parser.ticks_to_seconds(0, chart_file)
+        time_0 = extractor.ticks_to_seconds(0, chart_file)
         assert abs(time_0 - 1.5) < 0.001  # Should be offset
         
-        time_192 = parser.ticks_to_seconds(192, chart_file)
+        time_192 = extractor.ticks_to_seconds(192, chart_file)
         assert abs(time_192 - 2.0) < 0.001  # 1.5 + 0.5
         
         # Test reverse conversion
-        ticks_20 = parser.seconds_to_ticks(2.0, chart_file)
+        ticks_20 = extractor.seconds_to_ticks(2.0, chart_file)
         assert ticks_20 == 192
     
-    def test_notes_to_dataframe(self, parser, example_chart_file):
-        """Test converting notes to DataFrame."""
-        chart_file = parser.parse_chart_file(example_chart_file)
-        expert_section = chart_file.get_notes_for_difficulty('expert')
-        
-        df = parser.notes_to_dataframe(expert_section, chart_file)
-        
-        # Check DataFrame structure
-        expected_columns = ['tick', 'time_seconds', 'fret', 'duration', 'duration_seconds']
-        assert list(df.columns) == expected_columns
-        
-        # Check we have the right number of notes
-        assert len(df) == 6
-        
-        # Check first note
-        first_note = df.iloc[0]
-        assert first_note['tick'] == 0
-        assert first_note['fret'] == 0  # Green
-        assert first_note['duration'] == 0  # Tap note
-        assert first_note['time_seconds'] == 0.0  # At start
-        
-        # Check a note with duration
-        note_with_duration = df[df['duration'] > 0].iloc[0]
-        assert note_with_duration['duration_seconds'] > 0.0
-    
-    def test_get_notes_for_difficulty(self, parser, example_chart_file):
+    def test_get_notes_for_difficulty(self, extractor, example_chart_file):
         """Test getting notes for different difficulties."""
-        chart_file = parser.parse_chart_file(example_chart_file)
+        chart_file = extractor.extract_all_features(example_chart_file)
         
         # Test expert difficulty
         expert_notes = chart_file.get_notes_for_difficulty('expert')

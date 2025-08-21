@@ -58,3 +58,12 @@ def all_test_songs():
         pytest.skip("No test song files found")
     
     return song_files
+
+
+@pytest.fixture
+def sample_chart_file():
+    """Get a sample chart file from test samples."""
+    chart_path = Path("tests/test_samples/charts/Reptilia/notes.chart")
+    if not chart_path.exists():
+        pytest.skip(f"Test chart file not found: {chart_path}")
+    return chart_path

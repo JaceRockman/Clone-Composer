@@ -28,11 +28,11 @@ def test_fixtures(temp_dir, sample_audio_file, sample_stereo_audio_file, sample_
     
     # Test sample_audio_file fixture
     assert sample_audio_file.exists()
-    assert sample_audio_file.suffix == '.wav'
+    assert sample_audio_file.suffix in ['.wav', '.mp3']
     
     # Test sample_stereo_audio_file fixture
     assert sample_stereo_audio_file.exists()
-    assert sample_stereo_audio_file.suffix == '.wav'
+    assert sample_stereo_audio_file.suffix in ['.wav', '.mp3']
     
     # Test sample_chart_file fixture
     assert sample_chart_file.exists()

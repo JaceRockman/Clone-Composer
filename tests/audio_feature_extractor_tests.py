@@ -11,7 +11,7 @@ import tempfile
 import shutil
 import pickle
 
-from src.processing.audio.feature_extractor import AudioFeatureExtractor
+from src.processing.audio.audio_feature_extractor import AudioFeatureExtractor
 
 
 class TestAudioFeatureExtractor:
@@ -182,14 +182,14 @@ class TestAudioFeatureExtractor:
         
         # Save features
         features_path = temp_dir / "test_features.pkl"
-        extractor.save_features(features, features_path)
+        extractor.save_raw_features(features, features_path)
         
         # Check file was created
         assert features_path.exists()
         assert features_path.stat().st_size > 0
         
         # Load features
-        loaded_features = extractor.load_features(features_path)
+        loaded_features = extractor.load_raw_features(features_path)
         
         # Check loaded features match original
         assert 'duration' in loaded_features

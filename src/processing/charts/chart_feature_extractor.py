@@ -27,12 +27,12 @@ class ChartFeatureExtractor:
             'EasySingle': 'easy'
         }
     
-    def extract_all_features(self, chart_file: ChartFile) -> Dict[str, np.ndarray]:
+    def extract_all_features(self, chart_path: Union[str, Path]) -> ChartFile:
         """
         Extract all features from a chart file.
         
         Args:
-            chart_file: ChartFile object with all parsed data
+            chart_path: Path to the chart file
             
         Returns:
             ChartFile object with all parsed data

@@ -68,7 +68,7 @@ class AudioFeaturePreprocessor:
         f0_values, chroma_values = self._extract_pitch_features(chart_features, durations_in_frames)
                 
         # Extract additional features
-        mfcc_features = self._extract_mfcc_features(chart_features)
+        mfcc_features = self._extract_mfcc_features(chart_features, durations_in_frames)
         
         # Create feature matrix
         feature_matrix = self._create_feature_matrix(
@@ -89,33 +89,34 @@ class AudioFeaturePreprocessor:
             'metadata': metadata
         }
 
-    def _get_feature_segments_by_onset_frames(self, onset_frames: np.ndarray, feature_data: np.ndarray) -> np.ndarray:
+    def _get_feature_segments_by_onset_frames(self, onset_frames: np.ndarray, feature_data: np.ndarray) -> List[np.ndarray]:
         """
         Get the segments of feature data for each onset frame.
         """
         feature_segments = []
-        for i in range(len(onset_frames) - 1):
+        for i in range(len(onset_frames)):
             onset_frame = onset_frames[i]
-            last_onset = i == len(onset_frames) - 1
-            if last_onset:
+            if i == len(onset_frames) - 1:
                 segment = feature_data[onset_frame:]
             else:
                 next_onset_frame = onset_frames[i + 1]
                 segment = feature_data[onset_frame:next_onset_frame]
             feature_segments.append(segment)
-        return np.array(feature_segments)
+        return feature_segments
 
-    def _extract_feature_by_duration(self, feature_data: np.ndarray, onset_frames: np.ndarray, frame_durations: np.ndarray) -> np.ndarray:
+    def _extract_feature_by_duration(self, feature_data: np.ndarray, onset_frames: np.ndarray, frame_durations: np.ndarray) -> List[np.ndarray]:
         """
         Extract features by duration.
         """
         
         feature_segments = []
-        for i in range(len(onset_frames) - 1):
-            feature_segment = feature_data[onset_frames[i]:onset_frames[i] + frame_durations[i]]
+        for i in range(len(onset_frames)):
+            start_frame = onset_frames[i]
+            end_frame = min(start_frame + frame_durations[i], len(feature_data))
+            feature_segment = feature_data[start_frame:end_frame]
             feature_segments.append(feature_segment)
             
-        return np.array(feature_segments)
+        return feature_segments
 
     def _frame_to_time(self, frame: int, hop_length: int, sample_rate: int) -> float:
         """
@@ -149,16 +150,16 @@ class AudioFeaturePreprocessor:
         onset_frames = chart_features['onset_frames']
         
         # Get audio parameters for time conversion
-        hop_length = chart_features['n_frames']
+        hop_length = chart_features['hop_length']
         sample_rate = chart_features['sample_rate']
 
         durations_in_frames = []
         durations_in_time = []
         feature_segments = self._get_feature_segments_by_onset_frames(onset_frames, feature_data)
         
-        # Process each onset (except the last one)
-        for i in range(len(onset_frames) - 1):
-            
+        # Process each onset
+        for i in range(len(onset_frames)):
+                            
             if feature_type == 'rms_energy':
                 normalized_feature_segment = feature_segments[i] / np.max(feature_segments[i])
             else:
@@ -166,7 +167,7 @@ class AudioFeaturePreprocessor:
                 normalized_feature_segment = feature_segments[i]
 
             # Find the most significant dropoff point
-            dropoff_frame = self._find_significant_dropoff_frame(normalized_feature_segment)
+            dropoff_frame = self._find_significant_dropoff_frame(normalized_feature_segment, onset_frames[i])
             frame_duration = dropoff_frame - onset_frames[i]
             time_duration = self._frame_to_time(frame_duration, hop_length, sample_rate)
             
@@ -199,17 +200,23 @@ class AudioFeaturePreprocessor:
         # If no clear dropoff found, use full duration
         return onset_frame + len(segment)
 
-    def _extract_pitch_features(self, chart_features: Dict[str, np.ndarray], frame_durations: np.ndarray) -> np.ndarray:
+    def _extract_pitch_features(self, chart_features: Dict[str, np.ndarray], frame_durations: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
         """Extract chroma-based pitch features."""
         f0 = chart_features['f0']
         chroma = chart_features['chroma']
         onset_frames = chart_features['onset_frames']
 
         f0_segments = self._extract_feature_by_duration(f0, onset_frames, frame_durations)
-        f0_mean_values = np.mean(f0_segments, axis=1)
+        f0_mean_values = np.array([np.mean(seg) for seg in f0_segments])
         
         chroma_segments = self._extract_feature_by_duration(chroma, onset_frames, frame_durations)
-        chroma_mean_values = np.mean(chroma_segments, axis=1)
+        chroma_mean_values = []
+        for seg in chroma_segments:
+            if seg.ndim == 2:
+                chroma_mean_values.append(np.mean(seg, axis=1))
+            else:
+                chroma_mean_values.append(seg)
+        chroma_mean_values = np.column_stack(chroma_mean_values).T
 
         return f0_mean_values, chroma_mean_values
     
@@ -219,7 +226,13 @@ class AudioFeaturePreprocessor:
         onset_frames = chart_features['onset_frames']
         
         mfcc_segments = self._extract_feature_by_duration(mfcc, onset_frames, frame_durations)
-        mfcc_mean_values = np.mean(mfcc_segments, axis=1)
+        mfcc_mean_values = []
+        for seg in mfcc_segments:
+            if seg.ndim == 2:
+                mfcc_mean_values.append(np.mean(seg, axis=1))
+            else:
+                mfcc_mean_values.append(seg)
+        mfcc_mean_values = np.column_stack(mfcc_mean_values).T
         
         return mfcc_mean_values
         
