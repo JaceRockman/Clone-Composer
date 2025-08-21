@@ -129,30 +129,28 @@ class FeaturePreprocessor:
         """
         return frame * hop_length / sample_rate
 
-    def _calculate_durations(self, chart_features: Dict[str, np.ndarray]) -> np.ndarray:
+    def _calculate_durations(self, chart_features: Dict[str, np.ndarray], feature_type: str) -> np.ndarray:
         """
         Calculate durations based on RMS energy dropoff.
         
         For each onset_frame, look at RMS data from that onset_frame until the next onset_frame,
         and determine the frame where the RMS data has the most significant dropoff without 
-        coming back up after. Duration = (dropoff_frame - onset_frame) * hop_length / sample_rate.
-        
-        For the last onset_frame, perform the dropoff calculation between that onset_frame 
-        and the end of the song.
+        coming back up after.
         
         Args:
             onset_frames: Array of onset frame indices
             chart_features: Raw chart features
             
         Returns:
-            Array of durations
+            Array of durations in frames
+            Array of durations in time
             
         Raises:
             ValueError: If RMS energy data is not available
         """
-        rms_data = chart_features.get('rms_energy', [])
-        if len(rms_data) == 0:
-            raise ValueError("RMS energy data not found in chart_features or is empty")
+        feature_data = chart_features[feature_type]
+        if len(feature_data) == 0:
+            raise ValueError(f"{feature_type} data not found in chart_features or is empty")
         
         onset_frames = chart_features['onset_frames']
         
@@ -162,13 +160,19 @@ class FeaturePreprocessor:
 
         durations_in_frames = []
         durations_in_time = []
-        rms_segments = self._get_feature_segments_by_onset_frames(onset_frames, rms_data)
+        feature_segments = self._get_feature_segments_by_onset_frames(onset_frames, feature_data)
         
         # Process each onset (except the last one)
         for i in range(len(onset_frames) - 1):
             
+            if feature_type == 'rms_energy':
+                normalized_feature_segment = feature_segments[i] / np.max(feature_segments[i])
+            else:
+                # Potentially normalize or log scale?
+                normalized_feature_segment = feature_segments[i]
+
             # Find the most significant dropoff point
-            dropoff_frame = self._find_significant_dropoff_frame(rms_segments[i])
+            dropoff_frame = self._find_significant_dropoff_frame(normalized_feature_segment)
             frame_duration = dropoff_frame - onset_frames[i]
             time_duration = self._frame_to_time(frame_duration, hop_length, sample_rate)
             
@@ -177,41 +181,33 @@ class FeaturePreprocessor:
         
         return np.array(durations_in_frames), np.array(durations_in_time)
     
-    def _find_significant_dropoff_frame(self, segment_rms: np.ndarray, onset_frame: int) -> int:
+    def _find_significant_dropoff_frame(self, segment: np.ndarray, onset_frame: int) -> int:
         """
         Find where the signal drops to noise level by looking backwards from the end.
         
         Args:
-            segment_rms: RMS values for the segment
+            segment: Values for the segment
             onset_frame: The onset frame (for reference)
             
         Returns:
             The frame index of the dropoff point
         """
-        if len(segment_rms) == 0:
+        if len(segment) == 0:
             return 1  # Minimum duration fallback (1 frame)
         
-        # Find the peak RMS value in the segment
-        peak_idx = np.argmax(segment_rms)
-        peak_value = segment_rms[peak_idx]
-        
-        # Calculate adaptive threshold based on peak value
-        if peak_value > 0.1:  # Loud sound
-            threshold_ratio = 0.3
-        elif peak_value > 0.05:  # Medium sound
-            threshold_ratio = 0.4
-        else:  # Quiet sound
-            threshold_ratio = 0.6
-        
-        threshold = peak_value * threshold_ratio
+        # Find the peak value in the segment
+        peak_idx = np.argmax(segment)
+        peak_value = segment[peak_idx]
+
+        threshold = 0.5
 
         # Find where the signal drops to noise level
-        for i in range(len(segment_rms) - 1, -1, -1):
-            if segment_rms[i] > threshold:
+        for i in range(len(segment) - 1, -1, -1):
+            if segment[i] > threshold:
                 return onset_frame + i
         
         # If no clear dropoff found, use full duration
-        return onset_frame + len(segment_rms)
+        return onset_frame + len(segment)
 
     def _extract_pitch_features(self, chart_features: Dict[str, np.ndarray], frame_durations: np.ndarray) -> np.ndarray:
         """
