@@ -8,7 +8,7 @@ from typing import Dict, List, Tuple, Union, Optional
 from pathlib import Path
 
 
-class FeaturePreprocessor:
+class AudioFeaturePreprocessor:
     """
     Preprocess raw audio features into onset-aligned format for chart generation.
     
@@ -286,8 +286,8 @@ class FeaturePreprocessor:
             }
         }
     
-    def save_preprocessed_features(self, preprocessed_features: Dict[str, np.ndarray], 
-                                 output_path: Union[str, Path]) -> None:
+    def save_matrix(self, feature_matrix: np.ndarray, 
+                          output_path: Union[str, Path]) -> None:
         """
         Save preprocessed features to file.
         
@@ -301,9 +301,9 @@ class FeaturePreprocessor:
         output_path.parent.mkdir(parents=True, exist_ok=True)
         
         with open(output_path, 'wb') as f:
-            pickle.dump(preprocessed_features, f)
+            pickle.dump(feature_matrix, f)
     
-    def load_preprocessed_features(self, features_path: Union[str, Path]) -> Dict[str, np.ndarray]:
+    def load_matrix(self, features_path: Union[str, Path]) -> Dict[str, np.ndarray]:
         """
         Load preprocessed features from file.
         

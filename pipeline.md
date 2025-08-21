@@ -8,114 +8,187 @@
 **Input**: Song audio file (.wav, .mp3)
 **Output**: Guitar stem audio
 ```python
-guitar_audio = guitar_isolator.extract_guitar(song_audio)
+from src.processing.audio.demucs_separator import DemucsSeparator
+
+separator = DemucsSeparator()
+guitar_audio = separator.isolate_guitar_stem(song_audio_path)
+# Returns: Guitar stem saved as *_guitar_stem.wav
 ```
 
-### Step 2: Feature Extraction  
+### Step 2: Audio Feature Extraction  
 **Input**: Guitar stem audio
 **Output**: Raw audio features
 ```python
-raw_features = feature_extractor.extract_features(guitar_audio)
+from src.processing.audio.feature_extractor import AudioFeatureExtractor
+
+extractor = AudioFeatureExtractor()
+raw_features = extractor.extract_all_features(guitar_audio_path)
 # Returns: {
-#   'onset_times': [0.5, 1.0, 1.5, ...],
-#   'onset_strength': [0.8, 0.9, 0.7, ...],
-#   'f0': [440.0, 330.0, 550.0, ...],
-#   'voiced_probs': [0.9, 0.8, 0.7, ...],
-#   'chroma': np.array(12, time_steps),
-#   'rms_energy': [0.8, 0.9, 0.7, ...],
-#   'spectral_centroid': [2000, 3000, 2500, ...],
-#   'duration': 180.5
+#   'onset_times': np.array([0.5, 1.0, 1.5, ...]),
+#   'onset_frames': np.array([22050, 44100, 66150, ...]),
+#   'onset_strength': np.array([0.8, 0.9, 0.7, ...]),
+#   'f0': np.array([440.0, 330.0, 550.0, ...]),
+#   'chroma': np.array(shape: (12, time_steps)),
+#   'mfcc': np.array(shape: (13, time_steps)),
+#   'rms_energy': np.array([0.8, 0.9, 0.7, ...]),
+#   'voiced_probabilities': np.array([0.9, 0.8, 0.7, ...]),
+#   'duration': 180.5,
+#   'sample_rate': 44100
 # }
 ```
 
-### Step 3: Feature Preprocessing
+### Step 3: Audio Feature Preprocessing
 **Input**: Raw audio features
-**Output**: Note features by onset start times with durations
+**Output**: Onset-aligned feature matrix
 ```python
-note_features = feature_preprocessor.process(raw_features)
-# Returns: np.array([
-#   [onset_strength, f0, voiced_prob, pitch_class, rms_energy, spectral_centroid],  # Time 0
-#   [onset_strength, f0, voiced_prob, pitch_class, rms_energy, spectral_centroid],  # Time 1
-#   # ... more onset times
-# ])  # Shape: (num_onsets, 6)
+from src.processing.audio.feature_preprocessor import FeaturePreprocessor
+
+preprocessor = FeaturePreprocessor()
+processed_features = preprocessor.preprocess_features(raw_features)
+# Returns: {
+#   'feature_matrix': np.array(shape: (num_onsets, 28)),
+#     # Columns: [onset_time, f0, duration, chroma_0-11, mfcc_0-12]
+#   'metadata': {
+#     'n_onsets': 150,
+#     'feature_names': ['onset_time', 'f0', 'duration', 'chroma_0', ...],
+#     'duration_method': 'rms_energy',
+#     'pitch_method': 'f0'
+#   }
+# }
 ```
 
-### Step 4: Chart Parsing
+### Step 4: Chart Feature Extraction
 **Input**: Clone Hero chart file
-**Output**: Merged note events (notes on same tick become one)
+**Output**: Structured chart data
 ```python
-chart_events = chart_parser.parse_chart(chart_file)
-merged_events = chart_parser.merge_events(chart_events)
-# Returns: [
-#   ChartEvent(position=192, track_code=TrackCode.NOTE, type_value=1, length=154),
-#   ChartEvent(position=384, track_code=TrackCode.NOTE, type_value=2, length=0),
-#   # ... more notes
-# ]
+from src.processing.charts.chart_parser import ChartFeatureExtractor
+# Returns:
+#   ChartFile(
+#     song_info=song_info,
+#     sync_track=sync_track,
+#     expert_single=expert_single,
+#     hard_single=hard_single,
+#     medium_single=medium_single,
+#     easy_single=easy_single
+# )
 ```
 
-### Step 5: Sequence Creation
-**Input**: Preprocessed audio features + merged note events
+### Step 5: Chart Feature Preprocessing
+**Input**: Structured chart data
+**Output**: Note-based feature matrix
+```python
+from src.processing.charts.chart_feature_preprocessor import ChartFeaturePreprocessor
+
+chart_preprocessor = ChartFeaturePreprocessor(difficulty='expert')
+chart_features = chart_preprocessor.preprocess_features(chart_file)
+# Returns: {
+#   'feature_matrix': np.array(shape: (num_onsets, 17)),
+#     # Columns: [onset_time, note_0-7, duration_0-7]
+#     # note_0-7: Binary array indicating which note types are present
+#     # duration_0-7: Array of duration values in seconds (0.0=no duration, >0.0=duration in seconds)
+#   'metadata': {
+#     'n_onsets': 150,
+#     'difficulty': 'expert',
+#     'feature_names': ['onset_time', 'note_0', 'note_1', ..., 'duration_0', 'duration_1', ...],
+#     'note_value_mapping': {0: 'Green', 1: 'Red', ...}
+#   }
+# }
+```
+
+### Step 6: Sequence Creation
+**Input**: Audio feature matrix + Chart feature matrix
 **Output**: Aligned training sequences
 ```python
-# Synchronization mechanism:
-# - Audio features: onset times in seconds
-# - Note events: tick positions converted to seconds
-# - Align based on time proximity within tolerance
+# This step aligns audio onset features with chart note features
+# Audio features: onset-based (28 features per onset)
+# Chart features: onset-based (17 features per onset: [onset_time, note_0-7, duration_0-7])
+# Alignment: Map onset times to corresponding note times
 
-aligned_sequences = sequence_creator.create_sequences(
-    note_features,      # Shape: (num_onsets, 6)
-    merged_events,      # List of ChartEvent objects
-    sync_tolerance=0.1  # seconds
-)
-# Returns: {
-#   'audio_features': np.array(shape: (time_steps, 6)),
-#   'note_targets': np.array(shape: (time_steps, 8)),  # [has_note, Blue, Green, Red, Yellow, Orange, Open, duration]
-#   'sync_quality': 0.85  # 0.0-1.0 alignment quality
-# }
+training_data = process_training_data(data_dir)
+# Returns: DataLoader with aligned (audio_features, chart_targets) pairs
 ```
 
-### Step 6: Training
+### Step 7: Training
 **Input**: Aligned training sequences
 **Output**: Fine-tuned model
 ```python
-model = trainer.train(aligned_sequences)
-# Returns: Trained model ready for generation
+from src.training.train_model import train_model
+
+model = train_model(
+    training_data,
+    model_config={
+        'input_size': 28,  # Audio features
+        'output_size': 17,  # Chart features: [onset_time, note_0-7, duration_0-7]
+        'hidden_size': 128,
+        'num_layers': 3
+    }
+)
+# Returns: Trained model saved to src/models/checkpoints/
 ```
+
 ---
 
 ## 🎵 Generation Pipeline
 
-
 ### Step 1-3: Same as Training
 **Input**: Song audio file
-**Output**: Note features by onset times
+**Output**: Audio feature matrix
 ```python
-guitar_audio = guitar_isolator.extract_guitar(song_audio)
-raw_features = feature_extractor.extract_features(guitar_audio)
-note_features = feature_preprocessor.process(raw_features)
+# Same guitar isolation, feature extraction, and preprocessing steps
+# as in training pipeline Steps 1-3
 ```
 
-### Step 4: Generation
-**Input**: Note features by onset times
-**Output**: Clone Hero chart
+### Step 4: Chart Generation
+**Input**: Audio feature matrix
+**Output**: Clone Hero chart file
 ```python
-chart_events = generator.generate(note_features)
-# Returns: [
-#   ChartEvent(position=192, track_code=TrackCode.NOTE, type_value=1, length=154),
-#   ChartEvent(position=384, track_code=TrackCode.NOTE, type_value=2, length=0),
-#   # ... more notes
-# ]
+from src.generation.note_sequence_chart_generator import NoteSequenceChartGenerator
 
-chart_file = chart_writer.write_chart(chart_events)
+generator = NoteSequenceChartGenerator(trained_model)
+chart_events = generator.generate_chart(audio_features)
+# Returns: ChartFile object with:
+#   - song_info: ChartSongInfo
+#   - sync_track: ChartSyncTrackSection  
+#   - expert_single: ChartNotesSection
+#   - hard_single: ChartNotesSection
+#   - medium_single: ChartNotesSection
+#   - easy_single: ChartNotesSection
+
+# Write to .chart file
+chart_file.write_to_file(output_path)
 ```
 
 ---
 
+## 🎯 Current Implementation Status
 
-## 🎯 Implementation Priorities
+### ✅ Completed Components
+1. **Audio Processing Pipeline**
+   - Demucs guitar isolation (`src/processing/audio/demucs_separator.py`)
+   - Audio feature extraction (`src/processing/audio/feature_extractor.py`)
+   - Feature preprocessing (`src/processing/audio/feature_preprocessor.py`)
 
-1. **Chart Parser Updates** - Parse to ChartEvent format, merge overlapping notes
-2. **Feature Preprocessor** - Convert raw features to onset-aligned format  
-3. **Sequence Creator Integration** - Use OnsetNoteSynchronizer in training
-4. **Generator Development** - Model that outputs ChartEvent objects
-5. **Training Pipeline** - End-to-end training with new data structures
+2. **Chart Processing Pipeline**
+   - Chart parsing (`src/processing/charts/chart_feature_extractor.py`)
+   - Chart data structures (`src/processing/charts/chart_data_structures.py`)
+   - Chart feature extraction (`ChartFeatureExtractor` class)
+   - Chart feature preprocessing (`src/processing/charts/chart_feature_preprocessor.py`)
+
+3. **Training Infrastructure**
+   - Training data preparation (`src/training/prepare_training_data.py`)
+   - Model training (`src/training/train_model.py`)
+   - Model export (`src/training/export_model.py`)
+
+4. **Generation Infrastructure**
+   - Chart generation (`src/generation/note_sequence_chart_generator.py`)
+
+### 🔄 In Progress
+1. **Data Alignment**: Fine-tuning the alignment between audio onset features and chart time-window features
+2. **Model Architecture**: Optimizing the neural network architecture for the specific feature dimensions
+3. **Training Pipeline**: End-to-end training with the current data structures
+
+### 📋 Next Steps
+1. **Sequence Synchronization**: Implement robust time-based alignment between audio onset features and chart note features
+2. **Model Validation**: Test the complete pipeline with real training data
+3. **Performance Optimization**: Optimize feature extraction and preprocessing for speed
+4. **Training Pipeline Integration**: Integrate the new chart feature preprocessor into the training pipeline

@@ -27,7 +27,45 @@ class AudioFeatureExtractor:
         """
         self.sample_rate = sample_rate
         self.hop_length = hop_length
-    
+
+    def extract_all_features(self, audio_path: Union[str, Path]) -> Dict[str, np.ndarray]:
+        """
+        Extract all chart-relevant features for guitar chart generation.
+        
+        Args:
+            audio_path: Path to audio file
+            
+        Returns:
+            Dictionary containing chart-relevant features
+        """
+        # Load audio
+        y, sr = self.load_audio(audio_path)
+        
+        # Extract all feature types
+        timing_features = self.extract_timing_features(y)
+        pitch_features = self.extract_pitch_features(y)
+        duration_features = self.extract_duration_features(y)
+        structure_features = self.extract_structure_features(y)
+        
+        # Combine all features
+        all_features = {}
+        all_features.update(timing_features)
+        all_features.update(pitch_features)
+        all_features.update(duration_features)
+        all_features.update(structure_features)
+        
+        # Add chart-relevant summary
+        all_features.update(self._create_chart_relevant_features(
+            y, timing_features, pitch_features, duration_features, structure_features
+        ))
+        
+        # Add metadata
+        all_features['duration'] = len(y) / sr
+        all_features['sample_rate'] = sr
+        all_features['n_frames'] = len(y) // self.hop_length
+        
+        return all_features
+
     def load_audio(self, audio_path: Union[str, Path]) -> Tuple[np.ndarray, int]:
         """
         Load audio file.
@@ -308,45 +346,7 @@ class AudioFeatureExtractor:
             }
         }
     
-    def extract_all_features(self, audio_path: Union[str, Path]) -> Dict[str, np.ndarray]:
-        """
-        Extract all chart-relevant features for guitar chart generation.
-        
-        Args:
-            audio_path: Path to audio file
-            
-        Returns:
-            Dictionary containing chart-relevant features
-        """
-        # Load audio
-        y, sr = self.load_audio(audio_path)
-        
-        # Extract all feature types
-        timing_features = self.extract_timing_features(y)
-        pitch_features = self.extract_pitch_features(y)
-        duration_features = self.extract_duration_features(y)
-        structure_features = self.extract_structure_features(y)
-        
-        # Combine all features
-        all_features = {}
-        all_features.update(timing_features)
-        all_features.update(pitch_features)
-        all_features.update(duration_features)
-        all_features.update(structure_features)
-        
-        # Add chart-relevant summary
-        all_features.update(self._create_chart_relevant_features(
-            y, timing_features, pitch_features, duration_features, structure_features
-        ))
-        
-        # Add metadata
-        all_features['duration'] = len(y) / sr
-        all_features['sample_rate'] = sr
-        all_features['n_frames'] = len(y) // self.hop_length
-        
-        return all_features
-    
-    def save_features(self, features: Dict[str, np.ndarray], output_path: Union[str, Path]) -> None:
+    def save_raw_features(self, features: Dict[str, np.ndarray], output_path: Union[str, Path]) -> None:
         """
         Save features to file.
         
@@ -360,7 +360,7 @@ class AudioFeatureExtractor:
         with open(output_path, 'wb') as f:
             pickle.dump(features, f)
     
-    def load_features(self, features_path: Union[str, Path]) -> Dict[str, np.ndarray]:
+    def load_raw_features(self, features_path: Union[str, Path]) -> Dict[str, np.ndarray]:
         """
         Load features from file.
         
