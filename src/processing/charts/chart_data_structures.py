@@ -12,12 +12,16 @@ from typing import List, Dict, Optional, Union
 from enum import Enum
 
 
-class TrackCode(Enum):
+class NoteCode(Enum):
     """Track codes for Clone Hero chart events."""
-    NOTE = "N"      # Note event
-    STAR_POWER = "S"  # Star Power event
-    EVENT = "E"     # General event
+    NOTE = "N"
+    STAR_POWER = "S"
+    EVENT = "E"
 
+class SyncTrackCode(Enum):
+    """Sync track codes for Clone Hero chart events."""
+    BPM = "B"
+    TIME_SIGNATURE = "TS"
 
 class NoteType(Enum):
     """Note types for Clone Hero charts."""
@@ -38,7 +42,7 @@ class NoteType(Enum):
 
 
 @dataclass
-class ChartEvent:
+class ChartNoteEvent:
     """
     Standardized chart event structure.
     
@@ -46,7 +50,7 @@ class ChartEvent:
     positioning and timing information.
     """
     position: int           # Position in ticks
-    track_code: TrackCode   # N (note), S (star power), E (event)
+    track_code: NoteCode   # N (note), S (star power), E (event)
     type_value: int         # Specific type based on track_code
     length: int             # Length in ticks (0 for instant events)
     
@@ -58,22 +62,22 @@ class ChartEvent:
             raise ValueError(f"Length cannot be negative: {self.length}")
         
         # Validate type_value based on track_code
-        if self.track_code == TrackCode.NOTE:
-            if self.type_value not in [0, 1, 2, 3, 4, 5, 6, 7]:
+        if self.track_code == NoteCode.NOTE:
+            if self.type_value not in range(128):
                 raise ValueError(f"Invalid note type: {self.type_value}")
-        elif self.track_code == TrackCode.STAR_POWER:
+        elif self.track_code == NoteCode.STAR_POWER:
             if self.type_value != 2:  # Star Power is always type 2
                 raise ValueError(f"Star Power must have type 2, got: {self.type_value}")
     
     @property
     def is_note(self) -> bool:
         """Check if this is a note event."""
-        return self.track_code == TrackCode.NOTE
+        return self.track_code == NoteCode.NOTE
     
     @property
     def is_star_power(self) -> bool:
         """Check if this is a star power event."""
-        return self.track_code == TrackCode.STAR_POWER
+        return self.track_code == NoteCode.STAR_POWER
     
     @property
     def is_hold_note(self) -> bool:
@@ -111,8 +115,8 @@ class ChartEvent:
         return f"  {self.position} = {self.track_code.value} {self.type_value} {self.length}"
     
     @classmethod
-    def from_chart_line(cls, line: str) -> 'ChartEvent':
-        """Create ChartEvent from a chart file line."""
+    def from_chart_line(cls, line: str) -> 'ChartNoteEvent':
+        """Create ChartNoteEvent from a chart file line."""
         # Parse line like "  192 = N 1 154"
         parts = line.strip().split('=')
         if len(parts) != 2:
@@ -122,48 +126,44 @@ class ChartEvent:
         event_part = parts[1].strip()
         event_parts = event_part.split()
         
-        if len(event_parts) < 3:
+        if len(event_parts) != 3:
             raise ValueError(f"Invalid event format: {event_part}")
         
         track_code_str = event_parts[0]
         type_value = int(event_parts[1])
         length = int(event_parts[2])
         
-        # Convert track code string to enum
-        track_code_map = {
-            'N': TrackCode.NOTE,
-            'S': TrackCode.STAR_POWER,
-            'E': TrackCode.EVENT
-        }
-        
-        if track_code_str not in track_code_map:
+        # Convert track code string to enum using reverse lookup
+        try:
+            track_code = NoteCode(track_code_str)
+        except ValueError:
             raise ValueError(f"Unknown track code: {track_code_str}")
         
         return cls(
             position=position,
-            track_code=track_code_map[track_code_str],
+            track_code=track_code,
             type_value=type_value,
             length=length
         )
 
 
 @dataclass
-class ChartSection:
-    """A section of a Clone Hero chart file."""
+class ChartNotesSection:
+    """A notes section of a Clone Hero chart file."""
     name: str
-    events: List[ChartEvent]
+    events: List[ChartNoteEvent]
     
-    def add_event(self, event: ChartEvent):
+    def add_event(self, event: ChartNoteEvent):
         """Add an event to this section."""
         self.events.append(event)
         # Keep events sorted by position
         self.events.sort(key=lambda e: e.position)
     
-    def get_notes(self) -> List[ChartEvent]:
+    def get_notes(self) -> List[ChartNoteEvent]:
         """Get only note events from this section."""
         return [event for event in self.events if event.is_note]
     
-    def get_star_power_events(self) -> List[ChartEvent]:
+    def get_star_power_events(self) -> List[ChartNoteEvent]:
         """Get only star power events from this section."""
         return [event for event in self.events if event.is_star_power]
     
@@ -178,18 +178,121 @@ class ChartSection:
         lines.append("}")
         return "\n".join(lines)
 
+@dataclass
+class ChartSyncTrackEvent:
+    """A sync track event of a Clone Hero chart file."""
+    position: int
+    track_code: SyncTrackCode
+    value_1: int
+    value_2: int
+
+    def __post_init__(self):
+        """Validate the event data."""
+        if self.position < 0:
+            raise ValueError(f"Position cannot be negative: {self.position}")
+        if self.value_1 < 0:
+            raise ValueError(f"Value 1 cannot be negative: {self.value_1}")
+        if self.value_2 < 0:
+            raise ValueError(f"Value 2 cannot be negative: {self.value_2}")
+        
+        # Validate type_value based on track_code
+        if self.track_code == SyncTrackCode.BPM:
+            if not isinstance(self.value_1, int):
+                raise ValueError(f"Invalid BPM value: {self.value_1}")
+        elif self.track_code == SyncTrackCode.TIME_SIGNATURE:
+            if not isinstance(self.value_1, int):
+                raise ValueError(f"Invalid time signature value: {self.value_1}")
+            if not isinstance(self.value_2, int):
+                raise ValueError(f"Invalid time signature value: {self.value_2}")
+
+    @property
+    def is_bpm(self) -> bool:
+        """Check if this is a BPM event."""
+        return self.track_code == SyncTrackCode.BPM
+    
+    @property
+    def is_time_signature(self) -> bool:
+        """Check if this is a time signature event."""
+        return self.track_code == SyncTrackCode.TIME_SIGNATURE
+
+    def to_chart_line(self) -> str:
+        """Convert to Clone Hero chart file line format."""
+        return f"  {self.position} = {self.track_code.value} {self.value_1} {self.value_2}"
+
+    @classmethod
+    def from_chart_line(cls, line: str) -> 'ChartSyncTrackEvent':
+        """Create ChartSyncTrackEvent from a chart file line."""
+        # Parse line like "  192 = B 120 4"
+        parts = line.strip().split('=')
+        if len(parts) != 2:
+            raise ValueError(f"Invalid chart line format: {line}")
+        
+        position = int(parts[0].strip())
+        event_part = parts[1].strip()
+        event_parts = event_part.split()
+        
+        if len(event_parts) < 2 or len(event_parts) > 3:
+            raise ValueError(f"Invalid event format: {event_part}")
+        
+        track_code_str = event_parts[0]
+        value_1 = int(event_parts[1])
+        value_2 = int(event_parts[2])
+        
+        # Convert track code string to enum using reverse lookup
+        try:
+            track_code = SyncTrackCode(track_code_str)
+        except ValueError:
+            raise ValueError(f"Unknown track code: {track_code_str}")
+        
+        return cls(
+            position=position,
+            track_code=track_code,
+            value_1=value_1,
+            value_2=value_2
+        )
+
+
+@dataclass
+class ChartSyncTrackSection:
+    """A sync track section of a Clone Hero chart file."""
+    events: List[ChartSyncTrackEvent]
+    
+    def add_event(self, event: ChartSyncTrackEvent):
+        """Add an event to this section."""
+        self.events.append(event)
+        # Keep events sorted by position
+        self.events.sort(key=lambda e: e.position)
+    
+    def get_bpm_events(self) -> List[ChartSyncTrackEvent]:
+        """Get only BPM events from this section."""
+        return [event for event in self.events if event.is_bpm]
+    
+    def get_time_signature_events(self) -> List[ChartSyncTrackEvent]:
+        """Get only time signature events from this section."""
+        return [event for event in self.events if event.is_time_signature]
+
+    def to_chart_text(self) -> str:
+        """Convert section to chart file text format."""
+        lines = [f"[SyncTrack]"]
+        lines.append("{")
+        
+        for event in self.events:
+            lines.append(event.to_chart_line())
+        
+        lines.append("}")
+        return "\n".join(lines)
 
 @dataclass
 class ChartFile:
     """Complete Clone Hero chart file structure."""
     song_info: Dict[str, str]  # [Song] section metadata
-    sync_track: ChartSection   # [SyncTrack] section
-    expert_single: ChartSection  # [ExpertSingle] section
-    hard_single: Optional[ChartSection] = None
-    medium_single: Optional[ChartSection] = None
-    easy_single: Optional[ChartSection] = None
+    sync_track: ChartSyncTrackSection   # [SyncTrack] section
+    expert_single: ChartNotesSection  # [ExpertSingle] section
+    hard_single: Optional[ChartNotesSection] = None
+    medium_single: Optional[ChartNotesSection] = None
+    easy_single: Optional[ChartNotesSection] = None
     
-    def get_notes_for_difficulty(self, difficulty: str) -> List[ChartEvent]:
+    def get_notes_for_difficulty(self, difficulty: str) -> ChartNotesSection:
         """Get notes for a specific difficulty."""
         difficulty_map = {
             'expert': self.expert_single,
@@ -200,9 +303,9 @@ class ChartFile:
         
         section = difficulty_map.get(difficulty.lower())
         if section is None:
-            return []
+            raise ValueError(f"No notes section found for difficulty: {difficulty}")
         
-        return section.get_notes()
+        return section
     
     def to_chart_text(self) -> str:
         """Convert entire chart to file format."""
@@ -235,27 +338,27 @@ class ChartFile:
 
 
 # Utility functions for working with chart data
-def create_note_event(position: int, fret: int, length: int = 0) -> ChartEvent:
+def create_note_event(position: int, fret: int, length: int = 0) -> ChartNoteEvent:
     """Create a note event with the given parameters."""
-    return ChartEvent(
+    return ChartNoteEvent(
         position=position,
-        track_code=TrackCode.NOTE,
+        track_code=NoteCode.NOTE,
         type_value=fret,
         length=length
     )
 
 
-def create_star_power_event(position: int, length: int) -> ChartEvent:
+def create_star_power_event(position: int, length: int) -> ChartNoteEvent:
     """Create a star power event."""
-    return ChartEvent(
+    return ChartNoteEvent(
         position=position,
-        track_code=TrackCode.STAR_POWER,
+        track_code=NoteCode.STAR_POWER,
         type_value=2,  # Star Power is always type 2
         length=length
     )
 
 
-def validate_chart_events(events: List[ChartEvent]) -> List[str]:
+def validate_chart_events(events: List[ChartNoteEvent]) -> List[str]:
     """Validate a list of chart events and return any errors."""
     errors = []
     
@@ -267,47 +370,3 @@ def validate_chart_events(events: List[ChartEvent]) -> List[str]:
             errors.append(f"Event {i}: {e}")
     
     return errors
-
-
-def demo_chart_structures():
-    """Demonstrate the chart data structures."""
-    print("🎸 CLONE HERO CHART DATA STRUCTURES DEMO")
-    print("=" * 60)
-    
-    # Create some example note events
-    notes = [
-        create_note_event(192, 1, 154),   # Green hold note
-        create_note_event(384, 2, 0),     # Red tap note
-        create_note_event(576, 3, 231),   # Yellow hold note
-        create_note_event(768, 0, 0),     # Blue tap note
-        create_note_event(960, 4, 308),   # Orange hold note
-        create_note_event(1152, 7, 0),    # Open tap note
-    ]
-    
-    # Create star power event
-    star_power = create_star_power_event(1920, 384)
-    
-    print("Example note events:")
-    for note in notes:
-        print(f"  {note.to_chart_line()}  # {note.fret_color} {'hold' if note.is_hold_note else 'tap'}")
-    
-    print(f"\nStar power event:")
-    print(f"  {star_power.to_chart_line()}")
-    
-    # Create chart section
-    expert_section = ChartSection("ExpertSingle", notes + [star_power])
-    
-    print(f"\nExpert section has {len(expert_section.get_notes())} notes")
-    print(f"Expert section has {len(expert_section.get_star_power_events())} star power events")
-    
-    # Parse from chart line
-    chart_line = "  192 = N 1 154"
-    parsed_event = ChartEvent.from_chart_line(chart_line)
-    print(f"\nParsed from line '{chart_line}': {parsed_event}")
-    print(f"  Is note: {parsed_event.is_note}")
-    print(f"  Is hold: {parsed_event.is_hold_note}")
-    print(f"  Color: {parsed_event.fret_color}")
-
-
-if __name__ == "__main__":
-    demo_chart_structures()

@@ -119,11 +119,11 @@ class AudioFeatureExtractor:
         # Use lower resolution parameters for better confidence on clean guitar audio
         f0, voiced_flags, voiced_probs = librosa.pyin(
             y, 
-            fmin=librosa.note_to_hz('E2'),  # 82 Hz - lowest guitar string
-            fmax=librosa.note_to_hz('E6'),  # 1319 Hz - highest practical guitar
+            fmin=librosa.note_to_hz('E1'),
+            fmax=librosa.note_to_hz('E8'),
             sr=self.sample_rate,
-            hop_length=512,  # Larger hop for better confidence
-            frame_length=4096,  # Larger frame for better frequency resolution
+            hop_length=512,
+            frame_length=4096,
             pad_mode='constant'
         )
         
