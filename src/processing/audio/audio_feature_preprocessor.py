@@ -107,13 +107,30 @@ class AudioFeaturePreprocessor:
     def _extract_feature_by_duration(self, feature_data: np.ndarray, onset_frames: np.ndarray, frame_durations: np.ndarray) -> List[np.ndarray]:
         """
         Extract features by duration.
+        
+        Handles both 1D arrays (time series) and 2D arrays (features x time).
+        
+        Args:
+            feature_data: Feature array (1D or 2D)
+            onset_frames: Array of onset frame indices
+            frame_durations: Array of durations in frames
+            
+        Returns:
+            List of feature segments
         """
         
         feature_segments = []
         for i in range(len(onset_frames)):
             start_frame = onset_frames[i]
-            end_frame = min(start_frame + frame_durations[i], len(feature_data))
-            feature_segment = feature_data[start_frame:end_frame]
+            end_frame = min(start_frame + frame_durations[i], feature_data.shape[-1])
+            
+            if feature_data.ndim == 1:
+                # 1D array: slice along time dimension
+                feature_segment = feature_data[start_frame:end_frame]
+            else:
+                # 2D array: slice along time dimension (last axis)
+                feature_segment = feature_data[:, start_frame:end_frame]
+            
             feature_segments.append(feature_segment)
             
         return feature_segments
@@ -190,7 +207,7 @@ class AudioFeaturePreprocessor:
         if len(segment) == 0:
             return 1  # Minimum duration fallback (1 frame)
         
-        threshold = 0.5
+        threshold = 0.7  # Increased from 0.5 to be more sensitive to dropoffs
 
         # Find where the signal drops to noise level
         for i in range(len(segment) - 1, -1, -1):
@@ -206,9 +223,11 @@ class AudioFeaturePreprocessor:
         chroma = chart_features['chroma']
         onset_frames = chart_features['onset_frames']
 
+        # Extract F0 features (1D array)
         f0_segments = self._extract_feature_by_duration(f0, onset_frames, frame_durations)
-        f0_mean_values = np.array([np.mean(seg) for seg in f0_segments])
+        f0_mean_values = np.array([np.nanmean(seg) for seg in f0_segments])
         
+        # Extract chroma features (2D array: features x time)
         chroma_segments = self._extract_feature_by_duration(chroma, onset_frames, frame_durations)
         chroma_mean_values = []
         for seg in chroma_segments:
@@ -216,7 +235,7 @@ class AudioFeaturePreprocessor:
                 chroma_mean_values.append(np.mean(seg, axis=1))
             else:
                 chroma_mean_values.append(seg)
-        chroma_mean_values = np.column_stack(chroma_mean_values).T
+        chroma_mean_values = np.array(chroma_mean_values)
 
         return f0_mean_values, chroma_mean_values
     
@@ -232,7 +251,7 @@ class AudioFeaturePreprocessor:
                 mfcc_mean_values.append(np.mean(seg, axis=1))
             else:
                 mfcc_mean_values.append(seg)
-        mfcc_mean_values = np.column_stack(mfcc_mean_values).T
+        mfcc_mean_values = np.array(mfcc_mean_values)
         
         return mfcc_mean_values
         

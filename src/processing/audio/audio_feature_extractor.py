@@ -16,17 +16,21 @@ class AudioFeatureExtractor:
     """Extract chart-relevant features: timing, pitch, and duration for guitar chart generation."""
     
     def __init__(self, 
-                 sample_rate: int = 48000,  # Higher sample rate for better pitch detection
-                 hop_length: int = 256):    # Smaller hop for better temporal resolution
+                 sample_rate: Optional[int] = 48000,  # If None, use source sample rate
+                 hop_length: Optional[int] = 256,      # If None, derived from hop_seconds
+                 hop_seconds: float = 256 / 48000):    # Time resolution (~5.33 ms default)
         """
         Initialize chart-optimized feature extractor.
         
         Args:
-            sample_rate: Target sample rate for audio
-            hop_length: Number of samples between successive frames
+            sample_rate: Target sample rate for audio. If None, keep source rate.
+            hop_length: Number of samples between successive frames. If None, 
+                        it will be computed from hop_seconds and the (effective) sample rate.
+            hop_seconds: Desired hop duration in seconds; used when hop_length is None.
         """
-        self.sample_rate = sample_rate
-        self.hop_length = hop_length
+        self.sample_rate: Optional[int] = sample_rate
+        self.hop_length: Optional[int] = hop_length
+        self.hop_seconds: float = hop_seconds
 
     def extract_all_features(self, audio_path: Union[str, Path]) -> Dict[str, np.ndarray]:
         """
@@ -83,11 +87,22 @@ class AudioFeatureExtractor:
         # Load audio at original sample rate first
         y, sample_rate_original = librosa.load(str(audio_path), sr=None, mono=True)
         
-        # Resample to target sample rate if different
-        if sample_rate_original != self.sample_rate:
+        # Decide effective sample rate: resample if a target is specified and different
+        if self.sample_rate is not None and sample_rate_original != self.sample_rate:
             y = librosa.resample(y, orig_sr=sample_rate_original, target_sr=self.sample_rate)
+            effective_sr = self.sample_rate
+        else:
+            # Keep original sample rate and remember it
+            effective_sr = sample_rate_original
+            self.sample_rate = effective_sr
         
-        return y, self.sample_rate
+        # Decide effective hop_length if not explicitly provided: derive from hop_seconds
+        if self.hop_length is None:
+            # Ensure at least 1 sample hop
+            computed_hop = max(1, int(round(effective_sr * self.hop_seconds)))
+            self.hop_length = computed_hop
+        
+        return y, effective_sr
     
     def extract_timing_features(self, y: np.ndarray) -> Dict[str, np.ndarray]:
         """
@@ -102,19 +117,31 @@ class AudioFeatureExtractor:
         features = {}
         
         # 1. Onset detection (CRITICAL for note timing)
+        # Improved parameters for guitar audio
         onset_strength = librosa.onset.onset_strength(
             y=y, sr=self.sample_rate, hop_length=self.hop_length,
-            aggregate=np.median, fmax=8000, n_mels=256
+            aggregate=np.mean, fmax=8000, n_mels=256,
+            lag=1, max_size=1
         )
         
-        # Detect onsets with backtracking for better precision
+        # Less sensitive onset detection to reduce false positives
         onset_frames = librosa.onset.onset_detect(
             onset_envelope=onset_strength, sr=self.sample_rate, 
-            hop_length=self.hop_length, backtrack=True, pre_max=20, post_max=20,
-            pre_avg=100, post_avg=100, delta=0.2, wait=0
+            hop_length=self.hop_length, backtrack=True, 
+            pre_max=20, post_max=20,    # Reduced from 30
+            pre_avg=100, post_avg=100,  # Increased from 50 for less sensitivity
+            delta=0.3, wait=0           # Increased delta from 0.1 for less sensitivity
         )
         
         onset_times = librosa.frames_to_time(onset_frames, sr=self.sample_rate, hop_length=self.hop_length)
+        
+        # Get onset strengths at detected onset frames
+        onset_strengths = []
+        for frame in onset_frames:
+            if frame < len(onset_strength):
+                onset_strengths.append(onset_strength[frame])
+            else:
+                onset_strengths.append(0.0)
         
         # 2. Beat tracking (IMPORTANT for BPM and rhythm)
         tempo, beats = librosa.beat.beat_track(
@@ -126,12 +153,12 @@ class AudioFeatureExtractor:
         
         # 3. Tempo changes (HELPFUL for variable BPM songs)
         tempo_changes = librosa.feature.rhythm.tempo(
-            onset_envelope=onset_strength, sr=self.sample_rate, 
+            onset_envelope=onset_strength, sr=self.sample_rate,
             hop_length=self.hop_length, aggregate=None
         )
         
         features.update({
-            'onset_strength': onset_strength,
+            'onset_strengths': onset_strengths,
             'onset_frames': onset_frames,
             'onset_times': onset_times,
             'tempo': tempo,
@@ -154,14 +181,14 @@ class AudioFeatureExtractor:
         features = {}
         
         # 1. pYIN pitch detection (CRITICAL for fret mapping)
-        # Use lower resolution parameters for better confidence on clean guitar audio
+        # Use same hop_length as onset detection for consistent frame mapping
         f0, voiced_flags, voiced_probs = librosa.pyin(
             y, 
-            fmin=librosa.note_to_hz('E1'),
+            fmin=librosa.note_to_hz('A2'),  # Increased minimum frequency
             fmax=librosa.note_to_hz('E8'),
             sr=self.sample_rate,
-            hop_length=512,
-            frame_length=4096,
+            hop_length=self.hop_length,  # Use same hop_length as onset detection
+            frame_length=4096,           # Back to original for stability
             pad_mode='constant'
         )
         
@@ -171,26 +198,24 @@ class AudioFeatureExtractor:
             n_chroma=12, n_octaves=7, bins_per_octave=36
         )
         
-        # 3. MIDI note conversion
-        midi_notes = librosa.hz_to_midi(f0)
+        # # 3. MIDI note conversion
+        # midi_notes = librosa.hz_to_midi(f0)
         
-        # 4. Pitch class features (simplified chroma)
-        pitch_classes = np.zeros((len(f0), 12))
-        for i, freq in enumerate(f0):
-            if not np.isnan(freq) and voiced_probs[i] > 0.5:
-                # Convert frequency to pitch class (0-11)
-                midi_note = librosa.hz_to_midi(freq)
-                if not np.isnan(midi_note):
-                    pitch_class = int(round(midi_note)) % 12
-                    pitch_classes[i, pitch_class] = voiced_probs[i]
+        # # 4. Pitch class features (simplified chroma)
+        # pitch_classes = np.zeros((len(f0), 12))
+        # for i, freq in enumerate(f0):
+        #     if not np.isnan(freq) and voiced_probs[i] > 0.5:
+        #         # Convert frequency to pitch class (0-11)
+        #         midi_note = librosa.hz_to_midi(freq)
+        #         if not np.isnan(midi_note):
+        #             pitch_class = int(round(midi_note)) % 12
+        #             pitch_classes[i, pitch_class] = voiced_probs[i]
         
         features.update({
             'f0': f0,
             'voiced_flags': voiced_flags,
             'voiced_probs': voiced_probs,
-            'midi_notes': midi_notes,
             'chroma': chroma,
-            'pitch_classes': pitch_classes
         })
         
         return features
@@ -320,6 +345,10 @@ class AudioFeatureExtractor:
         # Return chart-relevant features
         return {
             'chart_features': {
+                # Audio parameters (REQUIRED for preprocessing)
+                'hop_length': self.hop_length,
+                'sample_rate': self.sample_rate,
+                
                 # Timing (CRITICAL)
                 'onset_times': onset_times,
                 'onset_frames': onset_frames,
@@ -331,9 +360,7 @@ class AudioFeatureExtractor:
                 'f0': f0,
                 'voiced_probs': voiced_probs,
                 'voiced_flags': voiced_flags,
-                'midi_notes': midi_notes,
                 'chroma': chroma,
-                'pitch_classes': pitch_features.get('pitch_classes', []),
                 
                 # Duration/Timbre (IMPORTANT)
                 'spectral_centroid': duration_features.get('spectral_centroid', []),

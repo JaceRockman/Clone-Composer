@@ -9,7 +9,7 @@ from typing import Dict, List, Tuple, Optional
 from dataclasses import dataclass
 import pickle
 
-from .chart_parser import Note
+from .chart_feature_extractor import Note
 
 
 @dataclass
