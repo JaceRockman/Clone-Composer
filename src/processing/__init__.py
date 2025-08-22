@@ -4,7 +4,7 @@ Processing module for Clone Composer.
 This module contains data processing functionality for audio and charts.
 """
 
-from .audio.feature_extractor import AudioFeatureExtractor
-from .charts.chart_parser import ChartParser
+from .audio.audio_feature_extractor import AudioFeatureExtractor
+from .charts.chart_feature_extractor import ChartFeatureExtractor
 
-__all__ = ['AudioFeatureExtractor', 'ChartParser']
+__all__ = ['AudioFeatureExtractor', 'ChartFeatureExtractor']
