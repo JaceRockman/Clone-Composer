@@ -12,12 +12,12 @@ Instead of using onset detection to find individual notes, this approach uses rh
 
 ### 2. Beat Grid Generation
 - Create evenly-spaced time points based on beat divisions
-- Options: 8th notes, 16th notes, 32nd notes
+- Probably do 48th notes to handle triplets correctly
 - Maintain consistent timing intervals
 
 ### 3. Feature Sampling
 - Sample audio features at each beat grid point
-- Methods:
+- Different features would need different sampling methods:
   - Instantaneous sampling at exact beat points
   - Windowed averaging over beat intervals
   - Peak detection within beat windows
@@ -108,16 +108,6 @@ Instead of using onset detection to find individual notes, this approach uses rh
 - Requires robust alignment algorithms
 
 ## Key Decisions Needed
-
-### Beat Division Strategy
-- **16th notes**: Good balance of detail vs. token count
-- **8th notes**: Fewer tokens, might miss details  
-- **32nd notes**: More tokens, captures more detail
-
-### Feature Sampling Method
-- **Instantaneous**: Sample at exact beat points
-- **Windowed**: Average features over beat intervals
-- **Peak detection**: Find maximum values within beat windows
 
 ### Chart Encoding Strategy
 - **Binary**: Note active/inactive at each beat
