@@ -11,66 +11,26 @@ import librosa
 import soundfile as sf
 import numpy as np
 
+class BaseAudioFeatureExtractor:
+    """
+    Base class for audio feature extraction.
+    """
 
-class AudioFeatureExtractor:
-    """Extract chart-relevant features: timing, pitch, and duration for guitar chart generation."""
-    
-    def __init__(self, 
-                 sample_rate: Optional[int] = 48000,  # If None, use source sample rate
-                 hop_length: Optional[int] = 256,      # If None, derived from hop_seconds
-                 hop_seconds: float = 256 / 48000):    # Time resolution (~5.33 ms default)
+    def __init__(self, folder_path: Union[str, Path], file_name: str,
+                 sample_rate: Optional[int] = 48000,
+                 hop_length: Optional[int] = 256,
+                 hop_seconds: float = 256 / 48000):
         """
-        Initialize chart-optimized feature extractor.
-        
-        Args:
-            sample_rate: Target sample rate for audio. If None, keep source rate.
-            hop_length: Number of samples between successive frames. If None, 
-                        it will be computed from hop_seconds and the (effective) sample rate.
-            hop_seconds: Desired hop duration in seconds; used when hop_length is None.
+        Initialize base audio feature extractor.
         """
-        self.sample_rate: Optional[int] = sample_rate
-        self.hop_length: Optional[int] = hop_length
-        self.hop_seconds: float = hop_seconds
+        self.features = {}
+        self.folder_path = folder_path
+        self.file_name = file_name
+        self.sample_rate = sample_rate
+        self.hop_length = hop_length
+        self.hop_seconds = hop_seconds
 
-    def extract_all_features(self, audio_path: Union[str, Path]) -> Dict[str, np.ndarray]:
-        """
-        Extract all chart-relevant features for guitar chart generation.
-        
-        Args:
-            audio_path: Path to audio file
-            
-        Returns:
-            Dictionary containing chart-relevant features
-        """
-        # Load audio
-        y, sr = self.load_audio(audio_path)
-        
-        # Extract all feature types
-        timing_features = self.extract_timing_features(y)
-        pitch_features = self.extract_pitch_features(y)
-        duration_features = self.extract_duration_features(y)
-        structure_features = self.extract_structure_features(y)
-        
-        # Combine all features
-        all_features = {}
-        all_features.update(timing_features)
-        all_features.update(pitch_features)
-        all_features.update(duration_features)
-        all_features.update(structure_features)
-        
-        # Add chart-relevant summary
-        all_features.update(self._create_chart_relevant_features(
-            y, timing_features, pitch_features, duration_features, structure_features
-        ))
-        
-        # Add metadata
-        all_features['duration'] = len(y) / sr
-        all_features['sample_rate'] = sr
-        all_features['n_frames'] = len(y) // self.hop_length
-        
-        return all_features
-
-    def load_audio(self, audio_path: Union[str, Path]) -> Tuple[np.ndarray, int]:
+    def load_audio(self) -> Tuple[np.ndarray, int]:
         """
         Load audio file.
         
@@ -80,12 +40,12 @@ class AudioFeatureExtractor:
         Returns:
             Tuple of (audio_data, sample_rate)
         """
-        audio_path = Path(audio_path)
-        if not audio_path.exists():
-            raise FileNotFoundError(f"Audio file not found: {audio_path}")
+        file_path = Path(self.folder_path) / self.file_name
+        if not file_path.exists():
+            raise FileNotFoundError(f"Audio file not found: {file_path}")
         
         # Load audio at original sample rate first
-        y, sample_rate_original = librosa.load(str(audio_path), sr=None, mono=True)
+        y, sample_rate_original = librosa.load(str(file_path), sr=None, mono=True)
         
         # Decide effective sample rate: resample if a target is specified and different
         if self.sample_rate is not None and sample_rate_original != self.sample_rate:
@@ -103,61 +63,83 @@ class AudioFeatureExtractor:
             self.hop_length = computed_hop
         
         return y, effective_sr
-    
-    def extract_timing_features(self, y: np.ndarray) -> Dict[str, np.ndarray]:
+
+    def save_raw_features(self, features: Dict[str, np.ndarray]) -> None:
         """
-        Extract timing features critical for chart generation.
+        Save features to file.
         
         Args:
-            y: Audio time series
+            features: Dictionary of features
+            output_path: Path to save features
+        """
+        output_path = Path(self.folder_path) / f"{self.file_name}.pkl"
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        
+        with open(output_path, 'wb') as f:
+            pickle.dump(features, f)
+    
+    def load_raw_features(self) -> Dict[str, np.ndarray]:
+        """
+        Load features from file.
+        
+        Args:
+            features_path: Path to features file
             
         Returns:
-            Dictionary with timing information
+            Dictionary of features
         """
-        features = {}
+        features_path = Path(self.folder_path) / f"{self.file_name}.pkl"
+        with open(features_path, 'rb') as f:
+            return pickle.load(f)
+
+
+
+class RhythmicFeatureExtractor(BaseAudioFeatureExtractor):
+    """
+    Process audio features in beat-aligned format.
+    """
+
+    def __init__(self, folder_path: Union[str, Path], file_name: str,
+                 sample_rate: Optional[int] = 48000,
+                 hop_length: Optional[int] = 256,
+                 hop_seconds: float = 256 / 48000):
+        """
+        Initialize rhythm extractor.
+        """
+        super().__init__(folder_path, file_name, sample_rate, hop_length, hop_seconds)
+
+    def extract_features(self) -> Dict[str, np.ndarray]:
+        """
+        Preprocess raw chart features into beat-aligned format.
+        """
+        y, sr = self.load_audio()
         
-        # 1. Onset detection (CRITICAL for note timing)
-        # Improved parameters for guitar audio
-        onset_strength = librosa.onset.onset_strength(
-            y=y, sr=self.sample_rate, hop_length=self.hop_length,
+        onset_strengths = librosa.onset.onset_strength(
+            y=y, sr=sr, hop_length=self.hop_length,
             aggregate=np.mean, fmax=8000, n_mels=256,
             lag=1, max_size=1
         )
         
-        # Less sensitive onset detection to reduce false positives
         onset_frames = librosa.onset.onset_detect(
-            onset_envelope=onset_strength, sr=self.sample_rate, 
-            hop_length=self.hop_length, backtrack=True, 
-            pre_max=20, post_max=20,    # Reduced from 30
-            pre_avg=100, post_avg=100,  # Increased from 50 for less sensitivity
-            delta=0.3, wait=0           # Increased delta from 0.1 for less sensitivity
+            onset_envelope=onset_strengths, sr=sr, 
+            hop_length=self.hop_length, backtrack=True
         )
         
-        onset_times = librosa.frames_to_time(onset_frames, sr=self.sample_rate, hop_length=self.hop_length)
+        onset_times = librosa.frames_to_time(onset_frames, sr=sr, hop_length=self.hop_length)
         
-        # Get onset strengths at detected onset frames
-        onset_strengths = []
-        for frame in onset_frames:
-            if frame < len(onset_strength):
-                onset_strengths.append(onset_strength[frame])
-            else:
-                onset_strengths.append(0.0)
-        
-        # 2. Beat tracking (IMPORTANT for BPM and rhythm)
-        tempo, beats = librosa.beat.beat_track(
-            onset_envelope=onset_strength, sr=self.sample_rate, 
+        tempo, beat_frames = librosa.beat.beat_track(
+            onset_envelope=onset_strengths, sr=sr, 
             hop_length=self.hop_length, start_bpm=120.0
         )
         
-        beat_times = librosa.frames_to_time(beats, sr=self.sample_rate, hop_length=self.hop_length)
+        beat_times = librosa.frames_to_time(beat_frames, sr=sr, hop_length=self.hop_length)
         
-        # 3. Tempo changes (HELPFUL for variable BPM songs)
         tempo_changes = librosa.feature.rhythm.tempo(
-            onset_envelope=onset_strength, sr=self.sample_rate,
+            onset_envelope=onset_strengths, sr=sr,
             hop_length=self.hop_length, aggregate=None
         )
-        
-        features.update({
+
+        self.features.update({
             'onset_strengths': onset_strengths,
             'onset_frames': onset_frames,
             'onset_times': onset_times,
@@ -165,8 +147,56 @@ class AudioFeatureExtractor:
             'beat_times': beat_times,
             'tempo_changes': tempo_changes
         })
+
+        return self.features
+
+
+
+class HarmonicFeatureExtractor(BaseAudioFeatureExtractor):
+    """Extract chart-relevant features: timing, pitch, and duration for guitar chart generation."""
+    
+    def __init__(self, folder_path: Union[str, Path], file_name: str,
+                 sample_rate: Optional[int] = 48000,  # If None, use source sample rate
+                 hop_length: Optional[int] = 256,      # If None, derived from hop_seconds
+                 hop_seconds: float = 256 / 48000):    # Time resolution (~5.33 ms default)
+        """
+        Initialize chart-optimized feature extractor.
         
-        return features
+        Args:
+            sample_rate: Target sample rate for audio. If None, keep source rate.
+            hop_length: Number of samples between successive frames. If None, 
+                        it will be computed from hop_seconds and the (effective) sample rate.
+            hop_seconds: Desired hop duration in seconds; used when hop_length is None.
+        """
+        super().__init__(folder_path, file_name, sample_rate, hop_length, hop_seconds)
+
+    def extract_all_features(self) -> Dict[str, np.ndarray]:
+        """
+        Extract all chart-relevant features for guitar chart generation.
+        
+        Args:
+            audio_path: Path to audio file
+            
+        Returns:
+            Dictionary containing chart-relevant features
+        """
+        # Load audio
+        y, sr = self.load_audio()
+        
+        # Extract all feature types
+        pitch_features = self.extract_pitch_features(y)
+        tonal_features = self.extract_tonal_features(y)
+        
+        # Combine all features
+        self.features.update(pitch_features)
+        self.features.update(tonal_features)
+                
+        # Add metadata
+        self.features['duration'] = len(y) / sr
+        self.features['sample_rate'] = sr
+        self.features['n_frames'] = len(y) // self.hop_length
+        
+        return self.features
     
     def extract_pitch_features(self, y: np.ndarray) -> Dict[str, np.ndarray]:
         """
@@ -197,6 +227,23 @@ class AudioFeatureExtractor:
             y=y, sr=self.sample_rate, hop_length=self.hop_length,
             n_chroma=12, n_octaves=7, bins_per_octave=36
         )
+
+        # spectral_rolloff = librosa.feature.spectral_rolloff(
+        #     y=y, sr=self.sample_rate, hop_length=self.hop_length
+        # )[0]
+
+        # zero_crossing_rate = librosa.feature.zero_crossing_rate(
+        #     y=y, hop_length=self.hop_length, frame_length=2048
+        # )[0]
+
+        # spectral_bandwidth = librosa.feature.spectral_bandwidth(
+        #     y=y, sr=self.sample_rate, hop_length=self.hop_length
+        # )[0]
+
+        # harmonic, percussive = librosa.effects.hpss(y)
+        # harmonic_energy = librosa.feature.rms(
+        #     y=harmonic, hop_length=self.hop_length, frame_length=2048
+        # )[0]
         
         # # 3. MIDI note conversion
         # midi_notes = librosa.hz_to_midi(f0)
@@ -230,44 +277,19 @@ class AudioFeatureExtractor:
         Returns:
             Dictionary with duration/timbre information
         """
-        features = {}
         
-        # 1. Spectral centroid (IMPORTANT for timbre/brightness)
-        spectral_centroid = librosa.feature.spectral_centroid(
-            y=y, sr=self.sample_rate, hop_length=self.hop_length
-        )[0]
-        
-        # 2. RMS energy (IMPORTANT for note intensity)
         rms_energy = librosa.feature.rms(
             y=y, hop_length=self.hop_length, frame_length=2048
         )[0]
         
-        # 3. Spectral rolloff (HELPFUL for frequency distribution)
-        spectral_rolloff = librosa.feature.spectral_rolloff(
-            y=y, sr=self.sample_rate, hop_length=self.hop_length
-        )[0]
         
-        # 4. Zero crossing rate (HELPFUL for noise vs. pitched content)
-        zero_crossing_rate = librosa.feature.zero_crossing_rate(
-            y, hop_length=self.hop_length, frame_length=2048
-        )[0]
-        
-        # 5. Spectral bandwidth (HELPFUL for frequency spread)
-        spectral_bandwidth = librosa.feature.spectral_bandwidth(
-            y=y, sr=self.sample_rate, hop_length=self.hop_length
-        )[0]
-        
-        features.update({
-            'spectral_centroid': spectral_centroid,
-            'rms_energy': rms_energy,
-            'spectral_rolloff': spectral_rolloff,
-            'zero_crossing_rate': zero_crossing_rate,
-            'spectral_bandwidth': spectral_bandwidth
+        self.features.update({
+            'rms_energy': rms_energy
         })
         
-        return features
+        return self.features
     
-    def extract_structure_features(self, y: np.ndarray) -> Dict[str, np.ndarray]:
+    def extract_tonal_features(self, y: np.ndarray) -> Dict[str, np.ndarray]:
         """
         Extract structure features for song section detection.
         
@@ -277,128 +299,27 @@ class AudioFeatureExtractor:
         Returns:
             Dictionary with structure information
         """
-        features = {}
+
+        spectral_centroid = librosa.feature.spectral_centroid(
+            y=y, sr=self.sample_rate, hop_length=self.hop_length
+        )[0]
+
+        spectral_contrast = librosa.feature.spectral_contrast(
+            y=y, sr=self.sample_rate, hop_length=self.hop_length
+        )
         
-        # 1. MFCC features (GOOD for timbre changes and structure)
         mfcc = librosa.feature.mfcc(
             y=y, sr=self.sample_rate, hop_length=self.hop_length,
             n_mfcc=13, n_mels=128
         )
         
-        # 2. Spectral contrast (HELPFUL for section boundaries)
-        spectral_contrast = librosa.feature.spectral_contrast(
-            y=y, sr=self.sample_rate, hop_length=self.hop_length
-        )
-        
-        # 3. Harmonic features (HELPFUL for harmonic complexity)
-        harmonic, percussive = librosa.effects.hpss(y)
-        harmonic_energy = librosa.feature.rms(
-            y=harmonic, hop_length=self.hop_length, frame_length=2048
-        )[0]
-        
-        features.update({
-            'mfcc': mfcc,
+        self.features.update({
+            'spectral_centroid': spectral_centroid,
             'spectral_contrast': spectral_contrast,
-            'harmonic_energy': harmonic_energy
+            'mfcc': mfcc
         })
         
-        return features
-    
-    def _create_chart_relevant_features(self, y: np.ndarray, 
-                                      timing_features: dict, 
-                                      pitch_features: dict,
-                                      duration_features: dict,
-                                      structure_features: dict) -> dict:
-        """
-        Create chart-relevant feature summary.
-        
-        Args:
-            y: Audio time series
-            timing_features: Timing detection results
-            pitch_features: Pitch detection results
-            duration_features: Duration/timbre results
-            structure_features: Structure detection results
-            
-        Returns:
-            Dictionary with chart-relevant features
-        """
-        # Extract key arrays
-        onset_times = timing_features.get('onset_times', [])
-        onset_frames = timing_features.get('onset_frames', [])
-        f0 = pitch_features.get('f0', [])
-        voiced_probs = pitch_features.get('voiced_probs', [])
-        voiced_flags = pitch_features.get('voiced_flags', [])
-        midi_notes = pitch_features.get('midi_notes', [])
-        chroma = pitch_features.get('chroma', [])
-        tempo = timing_features.get('tempo', 120.0)
-        
-        print(f"   Chart-relevant features extracted:")
-        print(f"   - Onset times: {len(onset_times)}")
-        print(f"   - Onset frames: {len(onset_frames)}")
-        print(f"   - F0 frames: {len(f0)}")
-        print(f"   - Voiced flags: {len(voiced_flags)}")
-        print(f"   - Voiced probs: {len(voiced_probs)}")
-        print(f"   - MIDI notes: {len(midi_notes)}")
-        print(f"   - Chroma features: {chroma.shape if len(chroma) > 0 else 'None'}")
-        print(f"   - Estimated tempo: {float(tempo):.1f} BPM")
-        
-        # Return chart-relevant features
-        return {
-            'chart_features': {
-                # Audio parameters (REQUIRED for preprocessing)
-                'hop_length': self.hop_length,
-                'sample_rate': self.sample_rate,
-                
-                # Timing (CRITICAL)
-                'onset_times': onset_times,
-                'onset_frames': onset_frames,
-                'onset_strength': timing_features.get('onset_strength', []),
-                'tempo': tempo,
-                'beat_times': timing_features.get('beat_times', []),
-                
-                # Pitch (CRITICAL)
-                'f0': f0,
-                'voiced_probs': voiced_probs,
-                'voiced_flags': voiced_flags,
-                'chroma': chroma,
-                
-                # Duration/Timbre (IMPORTANT)
-                'spectral_centroid': duration_features.get('spectral_centroid', []),
-                'rms_energy': duration_features.get('rms_energy', []),
-                'spectral_rolloff': duration_features.get('spectral_rolloff', []),
-                
-                # Structure (HELPFUL)
-                'mfcc': structure_features.get('mfcc', []),
-                'harmonic_energy': structure_features.get('harmonic_energy', [])
-            }
-        }
-    
-    def save_raw_features(self, features: Dict[str, np.ndarray], output_path: Union[str, Path]) -> None:
-        """
-        Save features to file.
-        
-        Args:
-            features: Dictionary of features
-            output_path: Path to save features
-        """
-        output_path = Path(output_path)
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        
-        with open(output_path, 'wb') as f:
-            pickle.dump(features, f)
-    
-    def load_raw_features(self, features_path: Union[str, Path]) -> Dict[str, np.ndarray]:
-        """
-        Load features from file.
-        
-        Args:
-            features_path: Path to features file
-            
-        Returns:
-            Dictionary of features
-        """
-        with open(features_path, 'rb') as f:
-            return pickle.load(f)
+        return self.features
     
     def print_chart_features_summary(self, features: Dict[str, np.ndarray]) -> None:
         """Print a summary of chart-relevant features."""
@@ -442,3 +363,61 @@ class AudioFeatureExtractor:
             mfcc = chart_features.get('mfcc', [])
             if len(mfcc) > 0:
                 print(f"- MFCC features: {mfcc.shape}")
+
+
+class AudioFeatureExtractor:
+    """
+    Convenience class that combines rhythmic and harmonic feature extraction.
+    This maintains compatibility with existing code that expects a single AudioFeatureExtractor class.
+    """
+    
+    def __init__(self, 
+                 sample_rate: Optional[int] = 48000,
+                 hop_length: Optional[int] = 256,
+                 hop_seconds: float = 256 / 48000):
+        """
+        Initialize the combined feature extractor.
+        """
+        self.sample_rate = sample_rate
+        self.hop_length = hop_length
+        self.hop_seconds = hop_seconds
+
+    def extract_all_features(self, audio_path: Union[str, Path]) -> Dict[str, np.ndarray]:
+        """
+        Extract all features using both rhythmic and harmonic extractors.
+        
+        Args:
+            audio_path: Path to audio file
+            
+        Returns:
+            Dictionary containing all extracted features
+        """
+        audio_path = Path(audio_path)
+        
+        # Create extractors
+        rhythmic_extractor = RhythmicFeatureExtractor(
+            folder_path=audio_path.parent,
+            file_name=audio_path.name,
+            sample_rate=self.sample_rate,
+            hop_length=self.hop_length,
+            hop_seconds=self.hop_seconds
+        )
+        
+        harmonic_extractor = HarmonicFeatureExtractor(
+            folder_path=audio_path.parent,
+            file_name=audio_path.name,
+            sample_rate=self.sample_rate,
+            hop_length=self.hop_length,
+            hop_seconds=self.hop_seconds
+        )
+        
+        # Extract features
+        rhythmic_features = rhythmic_extractor.extract_features()
+        harmonic_features = harmonic_extractor.extract_all_features()
+        
+        # Combine features
+        all_features = {}
+        all_features.update(rhythmic_features)
+        all_features.update(harmonic_features)
+        
+        return all_features

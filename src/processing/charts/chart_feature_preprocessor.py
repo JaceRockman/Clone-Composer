@@ -7,9 +7,175 @@ import numpy as np
 from typing import Dict, List, Tuple, Union, Optional
 from pathlib import Path
 
+from processing.shared import TimeConversion
+
 from .chart_data_structures import ChartFile, ChartNotesSection, ChartNoteEvent, NoteType
 from .chart_feature_extractor import ChartFeatureExtractor
 
+
+class ChartFeatureRhythmPreprocessor:
+    """
+    Preprocess rhythm features from chart data.
+    """
+
+    def __init__(self, difficulty: str = 'expert'):
+        self.difficulty = difficulty
+        self.feature_extractor = ChartFeatureExtractor()
+
+
+    def preprocess_features(self, chart_file: ChartFile) -> Dict[str, np.ndarray]:
+        """
+        Preprocess chart data into onset-aligned feature matrix.
+        
+        Args:
+            chart_file: ChartFile object with extracted chart data
+            
+        Returns:
+            Dictionary containing:
+            - feature_matrix: Onset-aligned feature matrix with shape (num_onsets, 17)
+               Columns: [onset_time, note_0-7, duration_0-7] (duration values in seconds)
+            - metadata: Additional preprocessing info
+        """
+        # Get notes for the specified difficulty
+        try:
+            notes_section = chart_file.get_notes_for_difficulty(self.difficulty)
+        except ValueError:
+            # Try to find any available difficulty
+            available_difficulties = []
+            if chart_file.expert_single:
+                available_difficulties.append('expert')
+            if chart_file.hard_single:
+                available_difficulties.append('hard')
+            if chart_file.medium_single:
+                available_difficulties.append('medium')
+            if chart_file.easy_single:
+                available_difficulties.append('easy')
+            
+            if available_difficulties:
+                self.difficulty = available_difficulties[0]
+                print(f"Requested difficulty not found, using '{self.difficulty}'")
+                notes_section = chart_file.get_notes_for_difficulty(self.difficulty)
+            else:
+                raise ValueError(f"No notes found in chart file")
+        
+        # Get all notes
+        notes = notes_section.get_notes()
+
+        sync_track = chart_file.sync_track
+
+        resolution = int(chart_file.song_info.metadata.get('Resolution', 192))
+        sub_beat_length = resolution / 48
+        tick_increment = int(sub_beat_length)
+
+        tick_feature_matrix = self._create_feature_matrix(chart_file, notes, tick_increment)
+        
+        if not tick_feature_matrix:
+            return self._empty_result()
+
+        feature_matrix = np.array([tick_feature_matrix[tick] for tick in sorted(tick_feature_matrix.keys())])
+        
+        # Create metadata
+        metadata = {
+            'n_onsets': len(tick_feature_matrix),
+            'difficulty': self.difficulty,
+            'feature_names': ['tick', 'green', 'red', 'yellow', 'blue', 'orange', 'forced', 'tap', 'open', 'duration']
+        }
+        
+        return {
+            'feature_matrix': feature_matrix,
+            'metadata': metadata
+        }
+    
+    def _create_feature_matrix(self, chart_file: ChartFile, notes: List[ChartNoteEvent], tick_increment: int) -> Dict[int, np.ndarray]:
+        """
+        Get active features for all ticks based on note positions and durations.
+        
+        Args:
+            tick_increment: Step size between ticks (e.g., 4 for sub-beats)
+            notes: List of ChartNoteEvent objects
+            
+        Returns:
+            Dictionary mapping tick positions to feature arrays
+            Each feature array has shape (10): [tick, green, red, yellow, blue, orange, open, forced, tap, duration]
+        """
+        # Find the range of ticks we need to cover
+        if not notes:
+            return {}
+        
+        # Find the maximum tick position (end of chart)
+        max_tick = max(note.position + note.length for note in notes if note.is_note)
+        
+        # Create dictionary to store features for each tick
+        tick_features = {}
+        
+        # Initialize all ticks in the range with zero features
+        for tick in range(0, max_tick + tick_increment, tick_increment):
+            tick_features[tick] = np.zeros(10)
+            tick_features[tick][0] = TimeConversion.ticks_to_seconds(tick, chart_file)
+        
+        # Process each note
+        for note in notes:
+            if not note.is_note:  # Skip non-note events (star power, etc.)
+                continue
+                
+            note_type = note.type_value
+            if not (0 <= note_type <= 7):  # Skip invalid note types
+                continue
+            
+            start_tick = note.position
+            end_tick = note.position + note.length
+            
+            # Find all ticks that fall within this note's range
+            for tick in range(0, max_tick + tick_increment, tick_increment):
+                if start_tick <= tick < end_tick:
+                    # This tick falls within the note's duration
+                    tick_features[tick][1 + note_type] = 1  # Set the specific note type to 1
+                    tick_features[tick][9] = min(end_tick - tick, tick_increment)  # duration of this sub-beat in ticks
+                elif note.length == 0 and tick == start_tick:
+                    # Instant note - only active at exact start position
+                    tick_features[tick][1 + note_type] = 1  # Set the specific note type to 1
+                    tick_features[tick][9] = 0  # Instant note has no duration
+        
+        return tick_features
+
+
+    def _empty_result(self) -> Dict[str, np.ndarray]:
+        """
+        Return empty result when no notes are found.
+        """
+        return {
+            'feature_matrix': np.empty((0, 10)),
+            'metadata': {
+                'n_onsets': 0,
+                'difficulty': self.difficulty,
+                'feature_names': ['tick', 'green', 'red', 'yellow', 'blue', 'orange', 'forced', 'tap', 'open', 'duration']
+            }
+        }
+
+    def save_preprocessed_features(self, preprocessed_features: Dict[str, np.ndarray], output_path: Union[str, Path]) -> None:
+        """
+        Save preprocessed features to a file.
+        """
+        import pickle
+        
+        features_path = Path(features_path)
+        if not features_path.exists():
+            raise FileNotFoundError(f"Features file not found: {features_path}")
+        
+        with open(features_path, 'rb') as f:
+            return pickle.load(f)
+
+    def load_preprocessed_features(self, features_path: Union[str, Path]) -> Dict[str, np.ndarray]:
+        """
+        Load preprocessed features from a file.
+        """
+        pass
+
+    def get_feature_names(self) -> List[str]:
+        """
+        Get list of feature names in the matrix.
+        """
+        return ['tick', 'green', 'red', 'yellow', 'blue', 'orange', 'forced', 'tap', 'open', 'duration']
 
 class ChartFeaturePreprocessor:
     """

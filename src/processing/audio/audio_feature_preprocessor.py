@@ -119,7 +119,7 @@ class AudioFeatureRhythmProcessor(AudioFeatureProcessorBase):
         """
 
         tempo = chart_features['tempo']
-        tempo_changes = chart_features['tempo_changes']
+        tempo_changes = chart_features.get('tempo_changes', [])  # Default empty if not present
         beat_times = chart_features['beat_times']
         
         # Extract beat_frames from beat_times
@@ -214,8 +214,8 @@ class AudioFeatureRhythmProcessor(AudioFeatureProcessorBase):
         Returns:
             Array of beat frame indices
         """
-        sample_rate = chart_features['sample_rate']
-        hop_length = chart_features['hop_length']
+        sample_rate = chart_features.get('sample_rate', 22050)
+        hop_length = chart_features.get('hop_length', 256)
         
         if sample_rate is None or hop_length is None:
             raise ValueError("sample_rate and hop_length must be present in chart_features")
@@ -359,8 +359,6 @@ class AudioFeaturePreprocessor(AudioFeatureProcessorBase):
                 segment = feature_data[onset_frame:next_onset_frame]
             feature_segments.append(segment)
         return feature_segments
-
-
 
     def _frame_to_time(self, frame: int, hop_length: int, sample_rate: int) -> float:
         """

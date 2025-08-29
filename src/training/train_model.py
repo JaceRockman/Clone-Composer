@@ -16,9 +16,6 @@ from torch.utils.data import DataLoader, Dataset
 import numpy as np
 import pandas as pd
 
-from src.model.note_sequence_model import create_note_sequence_model
-from src.chart_processing.midi_processor import process_training_data
-
 
 class AudioNoteDataset(Dataset):
     """Dataset for audio features and note sequences."""

@@ -1,12 +1,12 @@
 """
-Audio source separation using Demucs to extract guitar stems.
+Audio source separation using Demucs to extract guitar and drum stems.
 """
 
 import os
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import Optional, Union
+from typing import Optional, Union, Dict, Tuple
 
 import torch
 import torchaudio
@@ -15,8 +15,8 @@ from demucs.apply import apply_model
 import numpy as np
 
 
-class DemucsGuitarSeparator:
-    """Separates guitar tracks from audio using Demucs."""
+class DemucsStemSeparator:
+    """Separates guitar and drum tracks from audio using Demucs."""
     
     def __init__(self, model_name: str = "htdemucs"):
         """
@@ -37,16 +37,16 @@ class DemucsGuitarSeparator:
             self.model.to(self.device)
             self.model.eval()
     
-    def separate_audio(self, audio_path: Union[str, Path], output_dir: Optional[Union[str, Path]] = None) -> Path:
+    def separate_audio(self, audio_path: Union[str, Path], output_dir: Optional[Union[str, Path]] = None) -> Dict[str, Path]:
         """
-        Separate audio into stems and return path to guitar stem.
+        Separate audio into stems and return paths to guitar and drum stems.
         
         Args:
             audio_path: Path to input audio file
             output_dir: Directory to save separated stems (defaults to same as input)
             
         Returns:
-            Path to the separated guitar stem
+            Dictionary containing paths to guitar and drum stems
         """
         audio_path = Path(audio_path)
         if output_dir is None:
@@ -101,27 +101,42 @@ class DemucsGuitarSeparator:
         # Get source names (typically: drums, bass, other, vocals)
         source_names = self.model.sources
         
-        # Find the 'other' source (which contains guitar)
+        # Find the 'other' source (which contains guitar) and 'drums' source
         guitar_idx = None
+        drums_idx = None
         for i, name in enumerate(source_names):
             if name == 'other':
                 guitar_idx = i
-                break
+            elif name == 'drums':
+                drums_idx = i
         
         if guitar_idx is None:
             raise ValueError("Could not find 'other' source in separated audio")
+        if drums_idx is None:
+            raise ValueError("Could not find 'drums' source in separated audio")
         
-        # Extract guitar stem
+        # Extract guitar and drum stems
         guitar_stem = sources[guitar_idx].cpu()
+        drums_stem = sources[drums_idx].cpu()
         
         # Save guitar stem
-        stem_filename = f"{audio_path.stem}_guitar_stem.wav"
-        guitar_path = output_dir / stem_filename
+        guitar_filename = f"{audio_path.stem}_guitar_stem.wav"
+        guitar_path = output_dir / guitar_filename
+        
+        # Save drum stem
+        drums_filename = f"{audio_path.stem}_drums_stem.wav"
+        drums_path = output_dir / drums_filename
         
         print(f"Saving guitar stem: {guitar_path}")
         torchaudio.save(str(guitar_path), guitar_stem, sample_rate)
         
-        return guitar_path
+        print(f"Saving drum stem: {drums_path}")
+        torchaudio.save(str(drums_path), drums_stem, sample_rate)
+        
+        return {
+            'guitar': guitar_path,
+            'drums': drums_path
+        }
     
     def separate_batch(self, audio_paths: list, output_dir: Optional[Union[str, Path]] = None) -> list:
         """
@@ -132,62 +147,68 @@ class DemucsGuitarSeparator:
             output_dir: Directory to save all separated stems
             
         Returns:
-            List of paths to guitar stems
+            List of dictionaries containing paths to guitar and drum stems
         """
-        guitar_paths = []
+        stem_paths = []
         
         for audio_path in audio_paths:
             try:
-                guitar_path = self.separate_audio(audio_path, output_dir)
-                guitar_paths.append(guitar_path)
+                stems = self.separate_audio(audio_path, output_dir)
+                stem_paths.append(stems)
             except Exception as e:
                 print(f"Error processing {audio_path}: {e}")
-                guitar_paths.append(None)
+                stem_paths.append(None)
         
-        return guitar_paths
+        return stem_paths
 
 
-def isolate_guitar_stem(data_dir: Union[str, Path]) -> None:
+def isolate_stems(data_dir: Union[str, Path]) -> None:
     """
-    Process all MP3 files in training data directory to extract guitar stems.
+    Process all audio files in training data directory to extract guitar and drum stems.
     
     Args:
         data_dir: Path to training data directory containing subdirectories with audio files
     """
     data_dir = Path(data_dir)
-    separator = DemucsGuitarSeparator()
+    separator = DemucsStemSeparator()
     
-    # Find all audio files (mp3, opus, wav, etc.) but exclude guitar stems
+    # Find all audio files (mp3, opus, wav, etc.) but exclude stem files
     audio_extensions = ['*.mp3', '*.opus', '*.wav', '*.flac', '*.m4a', '*.ogg']
     audio_files = []
     for ext in audio_extensions:
         for file_path in data_dir.rglob(ext):
-            # Skip guitar stem files
-            if not file_path.name.endswith('_guitar_stem.wav'):
+            # Skip stem files
+            if not (file_path.name.endswith('_guitar_stem.wav') or 
+                   file_path.name.endswith('_drums_stem.wav')):
                 audio_files.append(file_path)
     
-    mp3_files = audio_files  # Keep variable name for compatibility
-    
-    if not mp3_files:
+    if not audio_files:
         print(f"No audio files found in {data_dir}")
         return
     
-    print(f"Found {len(mp3_files)} audio files to process")
+    print(f"Found {len(audio_files)} audio files to process")
     
-    for mp3_file in mp3_files:
-        print(f"\nProcessing: {mp3_file}")
+    for audio_file in audio_files:
+        print(f"\nProcessing: {audio_file}")
         
-        # Check if guitar stem already exists and delete it to force regeneration
-        stem_path = mp3_file.parent / f"{mp3_file.stem}_guitar_stem.wav"
-        if stem_path.exists():
-            print(f"Deleting existing guitar stem: {stem_path}")
-            stem_path.unlink()
+        # Check if stems already exist and delete them to force regeneration
+        guitar_stem_path = audio_file.parent / f"{audio_file.stem}_guitar_stem.wav"
+        drums_stem_path = audio_file.parent / f"{audio_file.stem}_drums_stem.wav"
+        
+        if guitar_stem_path.exists():
+            print(f"Deleting existing guitar stem: {guitar_stem_path}")
+            guitar_stem_path.unlink()
+        
+        if drums_stem_path.exists():
+            print(f"Deleting existing drum stem: {drums_stem_path}")
+            drums_stem_path.unlink()
         
         try:
-            guitar_path = separator.separate_audio(mp3_file)
-            print(f"Successfully created: {guitar_path}")
+            stems = separator.separate_audio(audio_file)
+            print(f"Successfully created guitar stem: {stems['guitar']}")
+            print(f"Successfully created drum stem: {stems['drums']}")
         except Exception as e:
-            print(f"Error processing {mp3_file}: {e}")
+            print(f"Error processing {audio_file}: {e}")
 
 
 if __name__ == "__main__":
@@ -198,4 +219,4 @@ if __name__ == "__main__":
         sys.exit(1)
     
     data_directory = sys.argv[1]
-    isolate_guitar_stem(data_directory)
+    isolate_stems(data_directory)
